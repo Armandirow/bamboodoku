@@ -228,8 +228,8 @@ extension DownloadManager {
     }
 
     /// Download given chapters from a manga.
-    func download(manga: AidokuRunner.Manga, chapters: [AidokuRunner.Chapter]) async {
-        let downloads = await queue.add(chapters: chapters, manga: manga, autoStart: true)
+    func download(manga: AidokuRunner.Manga, chapters: [AidokuRunner.Chapter], keepPaused: Bool = false) async {
+        let downloads = await queue.add(chapters: chapters, manga: manga, keepPaused: keepPaused)
         NotificationCenter.default.post(
             name: .downloadsQueued,
             object: downloads
@@ -255,12 +255,8 @@ extension DownloadManager {
                 let manga = chapter.mangaIdentifier
                 let hasRemainingChapters = cache.directory(for: manga)
                     .contentsIncludingHidden
-                    .contains {
-                        guard $0.isDirectory || $0.pathExtension == "cbz" else { return false }
-                        guard $0.lastPathComponent.hasPrefix(DownloadCache.tmpDirectoryPrefix) else { return true }
-                        // a failed download counts as remaining
-                        return cache.hasFailureMarker(inTmpDirectory: $0)
-                    }
+                    // tmp directories count too: they hold failed downloads and ones still queued
+                    .contains { $0.isDirectory || $0.pathExtension == "cbz" }
                 if !hasRemainingChapters {
                     await deleteChapters(for: manga)
                 } else {
@@ -498,7 +494,10 @@ extension DownloadManager {
             let chapterId = if failed {
                 String(chapterDirectory.lastPathComponent.dropFirst(DownloadCache.tmpDirectoryPrefix.count))
             } else {
-                chapterDirectory.deletingPathExtension().lastPathComponent
+                // only archives have an extension to strip: a folder named "10.5" is chapter 10.5
+                chapterDirectory.pathExtension == "cbz"
+                    ? chapterDirectory.deletingPathExtension().lastPathComponent
+                    : chapterDirectory.lastPathComponent
             }
             let size = await calculateDirectorySize(chapterDirectory)
 

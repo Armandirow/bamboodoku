@@ -73,6 +73,22 @@ import Testing
         #expect(!DownloadRules.isPinned(folder))
     }
 
+    @Test func copyKeepsWhatTheDestinationAlreadyHas() {
+        defer {
+            cleanUp()
+            DownloadRules.setPinned(false, .init(sourceKey: other.sourceKey, mangaKey: other.mangaKey, chapterKey: "2"))
+        }
+        let pin = ChapterIdentifier(sourceKey: other.sourceKey, mangaKey: other.mangaKey, chapterKey: "2")
+        DownloadRules.setOverride("off", .keepRead, for: other)
+        DownloadRules.setOverride("10", .ahead, for: other)
+        DownloadRules.setOverride("5", .ahead, for: manga)
+        DownloadRules.setPinned(true, pin)
+        DownloadRules.copy(from: manga, to: other, removingOriginal: true)
+        #expect(DownloadRules.override(.keepRead, for: other) == "off")
+        #expect(DownloadRules.override(.ahead, for: other) == "10")
+        #expect(DownloadRules.isPinned(pin))
+    }
+
     @Test func copyMovesOverrides() {
         defer { cleanUp() }
         let pin = ChapterIdentifier(sourceKey: manga.sourceKey, mangaKey: manga.mangaKey, chapterKey: "1")

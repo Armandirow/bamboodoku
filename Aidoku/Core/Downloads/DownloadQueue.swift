@@ -20,7 +20,7 @@ actor DownloadQueue {
     private var tasks: [String: DownloadTask] = [:] // tasks for each source
     private var progressBlocks: [ChapterIdentifier: (Int, Int) -> Void] = [:]
 
-    private var paused = false
+    private(set) var paused = false
     private var registeredTask = false
     private var totalDownloads: Int = 0
     private var completedDownloads: Int = 0
@@ -83,16 +83,12 @@ actor DownloadQueue {
     func resume() async {
         paused = false
 
-        if #available(iOS 26.0, *), AppSettings.downloads.background.get() {
-            if bgTask == nil {
-                await start()
-            }
-        }
-
-        await withTaskGroup(of: Void.self) { group in
-            for task in tasks.values {
-                group.addTask { await task.resume() }
-            }
+        // one or the other: start() may hand off to a background task, which creates the tasks itself
+        if #available(iOS 26.0, *), AppSettings.downloads.background.get(), bgTask == nil {
+            await start()
+        } else {
+            // also creates tasks for sources added while paused
+            await initAndResumeTasks()
         }
     }
 
@@ -116,7 +112,13 @@ actor DownloadQueue {
     }
 
     @discardableResult
-    func add(chapters: [AidokuRunner.Chapter], manga: AidokuRunner.Manga, autoStart: Bool = true) async -> [Download] {
+    func add(
+        chapters: [AidokuRunner.Chapter],
+        manga: AidokuRunner.Manga,
+        autoStart: Bool = true,
+        keepPaused: Bool = false // don't resume a queue that was paused while it had downloads
+    ) async -> [Download] {
+        let stayPaused = keepPaused && paused && !queue.isEmpty
         var downloads: [Download] = []
         for chapter in chapters {
             let identifier = ChapterIdentifier(
@@ -148,7 +150,7 @@ actor DownloadQueue {
         }
         totalDownloads += downloads.count
         bgTask?.progress.totalUnitCount = Int64(totalDownloads)
-        if autoStart {
+        if autoStart && !stayPaused {
             await start()
         }
         saveQueueState()

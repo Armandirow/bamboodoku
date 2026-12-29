@@ -217,7 +217,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
                             }
                         }
                         Task {
-                            await DownloadAutomation.shared.refillLibrary()
+                            await DownloadAutomation.shared.retryFailed()
                         }
                     case .cellular, .none:
                         if AppSettings.downloads.downloadOnlyOnWifi.get() {

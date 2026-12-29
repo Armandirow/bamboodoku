@@ -3,7 +3,7 @@ import Foundation
 import Testing
 @testable import Aidoku
 
-@Suite struct DownloadQueueTests {
+@Suite(.serialized) struct DownloadQueueTests {
     @Test func doesNotQueueTheSameChapterTwice() async {
         let cache = await DownloadCache()
         let queue = DownloadQueue(cache: cache)
@@ -21,5 +21,33 @@ import Testing
 
         #expect(added == 1)
         #expect(await queue.queue["queue-test"]?.count == 1)
+    }
+
+    @Test func automaticAddLeavesAPausedQueuePausedAndResumePicksItUp() async {
+        let cache = await DownloadCache()
+        let queue = DownloadQueue(cache: cache)
+        let chapters = ["1", "2"].map { AidokuRunner.Chapter(key: $0) }
+        let first = AidokuRunner.Manga(sourceKey: "pause-test", key: "manga", title: "Manga")
+        let second = AidokuRunner.Manga(sourceKey: "pause-test-other", key: "manga", title: "Manga")
+        let background = AppSettings.downloads.background.get()
+        AppSettings.downloads.background.set(false)
+        defer {
+            AppSettings.downloads.background.set(background)
+            cache.directory(sourceKey: first.sourceKey).removeItem()
+            cache.directory(sourceKey: second.sourceKey).removeItem()
+            UserDefaults.standard.removeObject(forKey: "Data.downloadQueueState")
+        }
+
+        await queue.add(chapters: [chapters[0]], manga: first, autoStart: false)
+        await queue.pause()
+        await queue.add(chapters: [chapters[1]], manga: second, keepPaused: true)
+        #expect(await queue.paused)
+
+        // neither source exists, so a running task just drops its download
+        await queue.resume()
+        for _ in 0..<100 where await queue.hasQueuedDownloads() {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(await !queue.hasQueuedDownloads())
     }
 }

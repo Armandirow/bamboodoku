@@ -75,13 +75,17 @@ enum DownloadRules {
 
     static func copy(from: MangaIdentifier, to: MangaIdentifier, removingOriginal: Bool) {
         guard from != to else { return }
+        // the destination may already be in the library, so what it has wins
         for kind in [Kind.ahead, .keepRead] {
-            setOverride(override(kind, for: from), kind, for: to)
+            if override(kind, for: to) == nil {
+                setOverride(override(kind, for: from), kind, for: to)
+            }
             if removingOriginal {
                 setOverride(nil, kind, for: from)
             }
         }
-        setPinnedChapters(pinnedChapters(from), to)
+        let pins = pinnedChapters(to)
+        setPinnedChapters(pins + pinnedChapters(from).filter { !pins.contains($0) }, to)
         if removingOriginal {
             setPinnedChapters([], from)
         }

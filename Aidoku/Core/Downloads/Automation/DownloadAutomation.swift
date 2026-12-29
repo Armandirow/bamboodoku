@@ -15,7 +15,7 @@ actor DownloadAutomation {
     private var started = false
     private var pending: [MangaIdentifier: Bool] = [:] // value: whether cleanup is wanted
     private var draining = false
-    private var openReaders: Set<MangaIdentifier> = []
+    private var state = AutomationState()
 
     /// Should be called once the stored download queue has loaded; requests made earlier wait until then.
     func start() {
@@ -25,6 +25,8 @@ actor DownloadAutomation {
         DownloadRules.migrateDeleteAfterReading()
 
         for name in [Notification.Name.historyAdded, .historyRemoved, .historySet] {
+            // only newly completed chapters can make an old download deletable
+            let cleanup = name == .historyAdded
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { notification in
                 let manga: [MangaIdentifier] = switch notification.object {
                     case let chapters as [ChapterIdentifier]: Array(Set(chapters.map(\.mangaIdentifier)))
@@ -33,7 +35,7 @@ actor DownloadAutomation {
                     default: []
                 }
                 Task {
-                    await DownloadAutomation.shared.update(manga)
+                    await DownloadAutomation.shared.update(manga, cleanup: cleanup)
                 }
             }
         }
@@ -51,12 +53,18 @@ actor DownloadAutomation {
         drain()
     }
 
-    /// Deletes old read downloads and fills the buffer for the given manga.
-    func update(_ manga: [MangaIdentifier]) {
+    /// Fills the buffer for the given manga, and deletes old read downloads if asked to.
+    func update(_ manga: [MangaIdentifier], cleanup: Bool) {
         for id in manga {
-            pending[id] = true
+            pending[id] = cleanup || pending[id] == true
         }
         drain()
+    }
+
+    /// Allows failed downloads to be requested again, such as after reconnecting.
+    func retryFailed() async {
+        state.forgetAttempts()
+        await refillLibrary()
     }
 
     /// Fills the buffer for all eligible library manga, without deleting anything.
@@ -71,12 +79,12 @@ actor DownloadAutomation {
     }
 
     func readerOpened(_ manga: MangaIdentifier) {
-        openReaders.insert(manga)
+        state.readerOpened(manga)
     }
 
     func readerClosed(_ manga: MangaIdentifier) {
-        openReaders.remove(manga)
-        update([manga])
+        let cleanup = state.readerClosed(manga)
+        update([manga], cleanup: cleanup)
     }
 
     private func drain() {
@@ -94,7 +102,7 @@ actor DownloadAutomation {
     }
 
     private func cleanUp(_ manga: MangaIdentifier) async {
-        guard !openReaders.contains(manga), let keepRead = DownloadRules.keepRead(for: manga) else { return }
+        guard state.requestCleanup(manga), let keepRead = DownloadRules.keepRead(for: manga) else { return }
 
         let history = await CoreDataManager.shared.getReadingHistory(mangaId: manga)
         var keys = await CoreDataManager.shared.container.performBackgroundTask { context in
@@ -113,7 +121,7 @@ actor DownloadAutomation {
         let delete = DownloadPlanner.chaptersToDelete(snapshots, keepRead: keepRead)
 
         // the reader may have been opened while we were gathering data
-        guard !delete.isEmpty, !openReaders.contains(manga) else { return }
+        guard !delete.isEmpty, state.requestCleanup(manga) else { return }
         await DownloadManager.shared.delete(chapters: delete.map {
             .init(sourceKey: manga.sourceKey, mangaKey: manga.mangaKey, chapterKey: $0)
         })
@@ -124,6 +132,7 @@ actor DownloadAutomation {
         guard
             ahead > 0,
             manga.sourceKey != LocalSourceRunner.sourceKey,
+            Reachability.getConnectionType() != .none,
             !AppSettings.downloads.downloadOnlyOnWifi.get() || Reachability.getConnectionType() == .wifi,
             await SourceManager.shared.source(for: manga.sourceKey) != nil
         else { return }
@@ -167,9 +176,13 @@ actor DownloadAutomation {
         let download = Set(DownloadPlanner.chaptersToDownload(snapshots, ahead: ahead))
         guard !download.isEmpty else { return }
 
+        state.attempted(download.map {
+            .init(sourceKey: manga.sourceKey, mangaKey: manga.mangaKey, chapterKey: $0)
+        })
         await DownloadManager.shared.download(
             manga: data.manga,
-            chapters: data.chapters.filter { download.contains($0.key) }
+            chapters: data.chapters.filter { download.contains($0.key) },
+            keepPaused: true
         )
     }
 
@@ -193,7 +206,9 @@ actor DownloadAutomation {
                 locked: chapter.locked,
                 completed: read?.page == -1,
                 dateRead: max(read?.date ?? 0, 0),
-                status: queued.contains(identifier) ? .queued : DownloadManager.shared.getDownloadStatus(for: identifier),
+                status: queued.contains(identifier)
+                    ? .queued
+                    : state.status(DownloadManager.shared.getDownloadStatus(for: identifier), of: identifier),
                 pinned: DownloadRules.isPinned(identifier)
             )
         }
