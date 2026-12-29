@@ -102,6 +102,8 @@ class LibraryViewController: OldMangaCollectionViewController {
         Task {
             await SourceManager.shared.waitForSourcesLoad() // make sure sources are loaded first
             await DownloadManager.shared.loadQueueState()
+            await DownloadAutomation.shared.start()
+            await DownloadAutomation.shared.refillLibrary()
         }
     }
 

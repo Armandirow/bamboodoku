@@ -28,19 +28,7 @@ class ReaderViewController: BaseObservingViewController {
 
     private var chapterList: [AidokuRunner.Chapter]
     private var chaptersToMark: [AidokuRunner.Chapter] = []
-    private var chaptersToRemoveDownload: [AidokuRunner.Chapter] = [] {
-        didSet {
-            // ensure chapters queued for deletion are persistent, in case of app termination
-            if chaptersToRemoveDownload.isEmpty {
-                UserDefaults.standard.removeObject(forKey: "Data.chaptersToBeDeleted")
-            } else {
-                let data = try? JSONEncoder().encode(chaptersToRemoveDownload.map {
-                    ChapterIdentifier(sourceKey: manga.sourceKey, mangaKey: manga.key, chapterKey: $0.key)
-                })
-                UserDefaults.standard.set(data, forKey: "Data.chaptersToBeDeleted")
-            }
-        }
-    }
+    private var positionSaveTask: Task<Void, Never>?
     private var forceStartPage: Int?
     private var currentPage = 1
     private var currentPosition: Double?
@@ -414,6 +402,10 @@ class ReaderViewController: BaseObservingViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
 
+        Task { [identifier = manga.identifier] in
+            await DownloadAutomation.shared.readerOpened(identifier)
+        }
+
         sessionReadPages = [self.currentPage]
         sessionStartDate = Date.now
         sessionLastInteraction = nil
@@ -440,18 +432,20 @@ class ReaderViewController: BaseObservingViewController {
 
         (reader as? ReaderWebtoonViewController)?.stopAutoScroll()
 
-        if !chaptersToRemoveDownload.isEmpty {
-            Task {
-                await DownloadManager.shared.delete(chapters: chaptersToRemoveDownload.map {
-                    .init(sourceKey: manga.sourceKey, mangaKey: manga.key, chapterKey: $0.key)
-                })
-                chaptersToRemoveDownload = []
-            }
-        }
-
         guard currentPage >= 1 else { return }
-        Task {
+        positionSaveTask = Task {
             await updateReadPosition()
+        }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+
+        // only once really gone: not for a cancelled dismissal or something presented on top
+        guard presentedViewController == nil else { return }
+        Task { [identifier = manga.identifier, positionSaveTask] in
+            await positionSaveTask?.value
+            await DownloadAutomation.shared.readerClosed(identifier)
         }
     }
 
@@ -1184,10 +1178,6 @@ extension ReaderViewController: @MainActor ReaderHoldingDelegate {
                 mangaId: manga.identifier,
                 chapters: chaptersToMark
             )
-        }
-
-        if AppSettings.downloads.deleteDownloadAfterReading.get() {
-            chaptersToRemoveDownload.append(chapter)
         }
     }
 
