@@ -127,6 +127,10 @@ actor DownloadQueue {
             guard !(await cache.isChapterDownloaded(identifier: identifier)) else {
                 continue
             }
+            // no suspension between this check and the append below, so concurrent adds can't both pass
+            guard queue[manga.sourceKey]?.contains(where: { $0.chapterIdentifier == identifier }) != true else {
+                continue
+            }
 
             // create tmp directory so we know it's queued
             let tmpDirectory = cache.tmpDirectory(for: identifier)

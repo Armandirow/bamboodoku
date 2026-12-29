@@ -862,6 +862,7 @@ extension MangaManager {
                 UserDefaults.standard.removeObject(forKey: "Reader.readingMode.\(oldManga.identifier)")
             }
         }
+        DownloadRules.copy(from: oldManga.identifier, to: newManga.identifier, removingOriginal: !copy)
 
         // add new item to library if copying
         if copy {
