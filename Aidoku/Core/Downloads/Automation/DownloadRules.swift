@@ -10,6 +10,30 @@ enum DownloadRules {
     enum Kind: String {
         case ahead = "downloadAhead"
         case keepRead
+
+        var title: String {
+            switch self {
+                case .ahead: NSLocalizedString("DOWNLOAD_AHEAD")
+                case .keepRead: NSLocalizedString("KEEP_READ_CHAPTERS")
+            }
+        }
+
+        var values: [String] {
+            switch self {
+                case .ahead: ["0", "3", "5", "10", "20"]
+                case .keepRead: ["off", "0", "1", "3", "5", "10"]
+            }
+        }
+
+        var titles: [String] {
+            values.map { value in
+                switch (self, value) {
+                    case (.ahead, "0"), (.keepRead, "off"): NSLocalizedString("OFF")
+                    case (.keepRead, "0"): NSLocalizedString("NONE")
+                    default: value
+                }
+            }
+        }
     }
 
     static func override(_ kind: Kind, for manga: MangaIdentifier) -> String? {
@@ -31,14 +55,14 @@ enum DownloadRules {
     }
 
     static func isPinned(_ chapter: ChapterIdentifier) -> Bool {
-        pinnedChapters(chapter.mangaIdentifier).contains(chapter.chapterKey)
+        pinnedChapters(chapter.mangaIdentifier).contains(chapter.chapterKey.directoryName)
     }
 
     static func setPinned(_ pinned: Bool, _ chapter: ChapterIdentifier) {
         var chapters = pinnedChapters(chapter.mangaIdentifier)
-        chapters.removeAll { $0 == chapter.chapterKey }
+        chapters.removeAll { $0 == chapter.chapterKey.directoryName }
         if pinned {
-            chapters.append(chapter.chapterKey)
+            chapters.append(chapter.chapterKey.directoryName)
         }
         setPinnedChapters(chapters, chapter.mangaIdentifier)
     }
@@ -67,11 +91,16 @@ enum DownloadRules {
         "Downloads.\(kind.rawValue).\(manga)"
     }
 
+    // pins use folder names, since that's all the downloads screen knows chapters by
+    private static func pinKey(_ manga: MangaIdentifier) -> String {
+        "Downloads.pinned.\(manga.sourceKey.directoryName).\(manga.mangaKey.directoryName)"
+    }
+
     private static func pinnedChapters(_ manga: MangaIdentifier) -> [String] {
-        UserDefaults.standard.stringArray(forKey: "Downloads.pinned.\(manga)") ?? []
+        UserDefaults.standard.stringArray(forKey: pinKey(manga)) ?? []
     }
 
     private static func setPinnedChapters(_ chapters: [String], _ manga: MangaIdentifier) {
-        UserDefaults.standard.set(chapters.isEmpty ? nil : chapters, forKey: "Downloads.pinned.\(manga)")
+        UserDefaults.standard.set(chapters.isEmpty ? nil : chapters, forKey: pinKey(manga))
     }
 }

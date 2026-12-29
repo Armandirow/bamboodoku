@@ -38,6 +38,16 @@ actor DownloadAutomation {
             }
         }
 
+        NotificationCenter.default.addObserver(
+            forName: .init(AppSettings.downloads.downloadAhead.key),
+            object: nil,
+            queue: nil
+        ) { _ in
+            Task {
+                await DownloadAutomation.shared.refillLibrary()
+            }
+        }
+
         drain()
     }
 

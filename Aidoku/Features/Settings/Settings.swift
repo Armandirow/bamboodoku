@@ -919,9 +919,20 @@ extension Settings {
                 value: .toggle(.init())
             ),
             .init(
-                key: AppSettings.downloads.deleteDownloadAfterReading.key,
-                title: NSLocalizedString("DELETE_DOWNLOAD_AFTER_READING"),
-                value: .toggle(.init())
+                key: AppSettings.downloads.downloadAhead.key,
+                title: DownloadRules.Kind.ahead.title,
+                value: .select(.init(
+                    values: DownloadRules.Kind.ahead.values,
+                    titles: DownloadRules.Kind.ahead.titles
+                ))
+            ),
+            .init(
+                key: AppSettings.downloads.keepRead.key,
+                title: DownloadRules.Kind.keepRead.title,
+                value: .select(.init(
+                    values: DownloadRules.Kind.keepRead.values,
+                    titles: DownloadRules.Kind.keepRead.titles
+                ))
             ),
             .init(
                 key: AppSettings.downloads.compress.key,

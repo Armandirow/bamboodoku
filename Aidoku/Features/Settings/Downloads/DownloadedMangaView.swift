@@ -13,6 +13,7 @@ struct DownloadedMangaView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var path: NavigationCoordinator
 
+    @State private var pinRevision = 0 // pins live in user defaults, so bump this to redraw
     @State private var openChapter: DownloadedChapterInfo?
 
     @Namespace private var transitionNamespace
@@ -117,6 +118,7 @@ struct DownloadedMangaView: View {
                     .disabled(chapter.failed)
                     .contextMenu {
                         if !chapter.failed {
+                            pinButton(chapter: chapter)
                             Button {
                                 showShareSheet(chapter: chapter)
                             } label: {
@@ -139,6 +141,24 @@ struct DownloadedMangaView: View {
                     }
                 }
             }
+        }
+    }
+
+    private func pinButton(chapter: DownloadedChapterInfo) -> some View {
+        let identifier = ChapterIdentifier(
+            sourceKey: viewModel.manga.sourceId,
+            mangaKey: viewModel.manga.mangaId,
+            chapterKey: chapter.chapterId
+        )
+        let pinned = pinRevision >= 0 && DownloadRules.isPinned(identifier)
+        return Button {
+            DownloadRules.setPinned(!pinned, identifier)
+            pinRevision += 1
+        } label: {
+            Label(
+                NSLocalizedString(pinned ? "UNPIN_DOWNLOAD" : "PIN_DOWNLOAD"),
+                systemImage: pinned ? "pin.slash" : "pin"
+            )
         }
     }
 

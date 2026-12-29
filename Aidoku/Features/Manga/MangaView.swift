@@ -22,6 +22,7 @@ struct MangaView: View {
     @State private var showRemoveAllConfirm = false
     @State private var showRemoveSelectedConfirm = false
     @State private var showConnectionAlert = false
+    @State private var pinRevision = 0 // pins live in user defaults, so bump this to redraw
 
     @State private var detailsLoaded = false
     @State private var descriptionExpanded = false
@@ -365,7 +366,10 @@ extension MangaView {
             downloadStatus: downloadStatus,
             downloadProgress: viewModel.downloadProgress[chapter.key],
             displayMode: viewModel.chapterTitleDisplayMode,
-            isEditing: editMode == .active
+            isEditing: editMode == .active,
+            pinned: downloaded && pinRevision >= 0 && DownloadRules.isPinned(
+                .init(sourceKey: viewModel.manga.sourceKey, mangaKey: viewModel.manga.key, chapterKey: chapter.key)
+            )
         ) {
             if editMode == .inactive {
                 openChapter = chapter
@@ -521,6 +525,18 @@ extension MangaView {
             } else {
                 // a failed download leaves a partial chapter on disk, so it is removable in the same
                 // way a complete one is; it keeps the download button as well, which retries it
+                if downloadStatus == .finished {
+                    let pinned = DownloadRules.isPinned(identifier)
+                    Button {
+                        DownloadRules.setPinned(!pinned, identifier)
+                        pinRevision += 1
+                    } label: {
+                        Label(
+                            NSLocalizedString(pinned ? "UNPIN_DOWNLOAD" : "PIN_DOWNLOAD"),
+                            systemImage: pinned ? "pin.slash" : "pin"
+                        )
+                    }
+                }
                 if downloadStatus == .finished || downloadStatus == .failed {
                     Button(role: .destructive) {
                         Task {
@@ -830,6 +846,7 @@ private struct ChapterCellView<T: View>: View, Equatable {
     let downloadProgress: Float?
     let displayMode: ChapterTitleDisplayMode
     let isEditing: Bool
+    let pinned: Bool // only used to redraw the context menu
 
     var onPressed: (() -> Void)?
     var contextMenu: (() -> T)?
@@ -876,6 +893,7 @@ private struct ChapterCellView<T: View>: View, Equatable {
             && lhs.downloadProgress == rhs.downloadProgress
             && lhs.displayMode == rhs.displayMode
             && lhs.isEditing == rhs.isEditing
+            && lhs.pinned == rhs.pinned
     }
 }
 
@@ -898,6 +916,13 @@ private struct RightNavbarButton: View, Equatable {
     let removeDownloads: () -> Void
 
     @Binding var editMode: EditMode
+
+    // nil for manga that can't be downloaded automatically
+    private let automationId: MangaIdentifier?
+    @State private var aheadOverride: String
+    @State private var keepReadOverride: String
+
+    private static let useDefault = "default"
 
     init(
         viewModel: MangaView.ViewModel,
@@ -932,6 +957,11 @@ private struct RightNavbarButton: View, Equatable {
 
         self.isEditing = editMode.wrappedValue == .active
         self._editMode = editMode
+
+        let identifier = viewModel.manga.identifier
+        self.automationId = viewModel.manga.isLocal() ? nil : identifier
+        self._aheadOverride = State(initialValue: DownloadRules.override(.ahead, for: identifier) ?? Self.useDefault)
+        self._keepReadOverride = State(initialValue: DownloadRules.override(.keepRead, for: identifier) ?? Self.useDefault)
     }
 
     var body: some View {
@@ -995,6 +1025,14 @@ private struct RightNavbarButton: View, Equatable {
                                 Label(NSLocalizedString("EDIT_CATEGORIES"), systemImage: "folder.badge.gearshape")
                             }
                         }
+                        if let automationId {
+                            Menu {
+                                overridePicker(.ahead, value: $aheadOverride, manga: automationId)
+                                overridePicker(.keepRead, value: $keepReadOverride, manga: automationId)
+                            } label: {
+                                Label(NSLocalizedString("AUTOMATIC_DOWNLOADS"), systemImage: "arrow.down.circle.dotted")
+                            }
+                        }
                         Button {
                             migrate()
                         } label: {
@@ -1035,6 +1073,30 @@ private struct RightNavbarButton: View, Equatable {
             }
         }
 
+    }
+
+    private func overridePicker(
+        _ kind: DownloadRules.Kind,
+        value: Binding<String>,
+        manga: MangaIdentifier
+    ) -> some View {
+        let selection = Binding(
+            get: { value.wrappedValue },
+            set: { newValue in
+                value.wrappedValue = newValue
+                DownloadRules.setOverride(newValue == Self.useDefault ? nil : newValue, kind, for: manga)
+                Task {
+                    await DownloadAutomation.shared.refillLibrary()
+                }
+            }
+        )
+        return Picker(kind.title, selection: selection) {
+            Text(NSLocalizedString("DEFAULT")).tag(Self.useDefault)
+            ForEach(Array(zip(kind.values, kind.titles)), id: \.0) { value, title in
+                Text(title).tag(value)
+            }
+        }
+        .pickerStyle(.menu)
     }
 
     static nonisolated func == (lhs: RightNavbarButton, rhs: RightNavbarButton) -> Bool {

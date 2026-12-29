@@ -915,3 +915,10 @@
 "HOURS_TOTAL" = "hours total";
 "MINUTES_PER_DAY" = "minutes per day";
 "PERFECT" = "Perfect";
+
+"DOWNLOAD_AHEAD" = "Download Ahead";
+"KEEP_READ_CHAPTERS" = "Keep Read Chapters";
+"OFF" = "Off";
+"AUTOMATIC_DOWNLOADS" = "Automatic Downloads";
+"PIN_DOWNLOAD" = "Pin Download";
+"UNPIN_DOWNLOAD" = "Unpin Download";

@@ -58,6 +58,21 @@ import Testing
         #expect(!DownloadRules.isPinned(chapter))
     }
 
+    // the downloads screen only knows chapters by their sanitized folder names
+    @Test func pinMatchesDownloadFolderNames() {
+        let raw = ChapterIdentifier(sourceKey: manga.sourceKey, mangaKey: "a/manga", chapterKey: "/chapter/1")
+        let folder = ChapterIdentifier(
+            sourceKey: manga.sourceKey,
+            mangaKey: raw.mangaKey.directoryName,
+            chapterKey: raw.chapterKey.directoryName
+        )
+        defer { DownloadRules.setPinned(false, raw) }
+        DownloadRules.setPinned(true, folder)
+        #expect(DownloadRules.isPinned(raw))
+        DownloadRules.setPinned(false, raw)
+        #expect(!DownloadRules.isPinned(folder))
+    }
+
     @Test func copyMovesOverrides() {
         defer { cleanUp() }
         let pin = ChapterIdentifier(sourceKey: manga.sourceKey, mangaKey: manga.mangaKey, chapterKey: "1")
