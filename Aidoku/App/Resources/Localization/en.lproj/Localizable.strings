@@ -922,3 +922,6 @@
 "AUTOMATIC_DOWNLOADS" = "Automatic Downloads";
 "PIN_DOWNLOAD" = "Pin Download";
 "UNPIN_DOWNLOAD" = "Unpin Download";
+"CHAPTER_COUNT" = "Chapters";
+"SLOW_DOWNLOAD" = "Slow Download";
+"NEXT_CHAPTER_IN" = "Next chapter in";

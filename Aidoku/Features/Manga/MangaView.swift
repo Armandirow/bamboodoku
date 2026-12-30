@@ -22,6 +22,7 @@ struct MangaView: View {
     @State private var showRemoveAllConfirm = false
     @State private var showRemoveSelectedConfirm = false
     @State private var showConnectionAlert = false
+    @State private var showCustomDownload = false
     @State private var pinRevision = 0 // pins live in user defaults, so bump this to redraw
 
     @State private var detailsLoaded = false
@@ -170,6 +171,11 @@ struct MangaView: View {
             )
             .scrollBackgroundHiddenPlease()
             .navigationBarBackButtonHidden(editMode == .active)
+            .sheet(isPresented: $showCustomDownload) {
+                CustomDownloadView { count, slow in
+                    downloadChapters(unread: true, limit: count, slow: slow)
+                }
+            }
             .fullScreenCover(isPresented: $showingCoverView) {
                 MangaCoverPageView(
                     source: viewModel.source,
@@ -590,6 +596,9 @@ extension MangaView {
             downloadUnread: { limit in
                 downloadChapters(unread: true, limit: limit)
             },
+            downloadCustom: {
+                showCustomDownload = true
+            },
             editCategories: {
                 path.present(
                     UINavigationController(
@@ -615,7 +624,7 @@ extension MangaView {
         ).equatable()
     }
 
-    func downloadChapters(unread: Bool, limit: Int? = nil) {
+    func downloadChapters(unread: Bool, limit: Int? = nil, slow: Bool = false) {
         if AppSettings.downloads.downloadOnlyOnWifi.get(), Reachability.getConnectionType() != .wifi {
             showConnectionAlert = true
             return
@@ -623,7 +632,7 @@ extension MangaView {
 
         Task {
             if unread {
-                await DownloadManager.shared.downloadUnread(manga: viewModel.manga, limit: limit)
+                await DownloadManager.shared.downloadUnread(manga: viewModel.manga, limit: limit, slow: slow)
             } else {
                 await DownloadManager.shared.downloadAll(manga: viewModel.manga)
             }
@@ -914,6 +923,7 @@ private struct RightNavbarButton: View, Equatable {
     let migrate: () -> Void
     let showShareSheet: (URL) -> Void
     let removeDownloads: () -> Void
+    let downloadCustom: () -> Void
 
     @Binding var editMode: EditMode
 
@@ -931,6 +941,7 @@ private struct RightNavbarButton: View, Equatable {
         markAllUnread: @escaping () -> Void,
         downloadAll: @escaping () -> Void,
         downloadUnread: @escaping (Int?) -> Void,
+        downloadCustom: @escaping () -> Void,
         editCategories: @escaping () -> Void,
         migrate: @escaping () -> Void,
         showShareSheet: @escaping (URL) -> Void,
@@ -950,6 +961,7 @@ private struct RightNavbarButton: View, Equatable {
         self.markAllUnread = markAllUnread
         self.downloadAll = downloadAll
         self.downloadUnread = downloadUnread
+        self.downloadCustom = downloadCustom
         self.editCategories = editCategories
         self.migrate = migrate
         self.showShareSheet = showShareSheet
@@ -999,6 +1011,9 @@ private struct RightNavbarButton: View, Equatable {
                                 Button(String(format: NSLocalizedString("NEXT_%i_UNREAD"), limit)) {
                                     downloadUnread(limit)
                                 }
+                            }
+                            Button(NSLocalizedString("CUSTOM")) {
+                                downloadCustom()
                             }
                             Button(NSLocalizedString("UNREAD")) {
                                 downloadUnread(nil)

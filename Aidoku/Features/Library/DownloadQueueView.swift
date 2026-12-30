@@ -11,6 +11,7 @@ struct DownloadQueueView: View {
     @State private var queue: [(sourceId: String, downloads: [Download])] = []
     @State private var progress: [ChapterIdentifier: (progress: Int, total: Int)] = [:]
     @State private var isPaused = false
+    @State private var cooldowns: [String: Date] = [:]
 
     @Environment(\.dismiss) private var dismiss
 
@@ -108,6 +109,13 @@ struct DownloadQueueView: View {
                             )
                             .scaleEffect(0.75)
                             Text(source?.name ?? section.sourceId)
+                            if let until = cooldowns[section.sourceId], until > .now {
+                                Spacer()
+                                Text(NSLocalizedString("NEXT_CHAPTER_IN"))
+                                Text(until, style: .timer)
+                                    .monospacedDigit()
+                                    .frame(width: 44, alignment: .trailing)
+                            }
                         }
                     }
                 }
@@ -170,10 +178,16 @@ struct DownloadQueueView: View {
                     queue.append((queueObject.key, queueObject.value))
                 }
                 self.queue = queue
+                cooldowns = await DownloadManager.shared.getDownloadCooldowns()
                 for (_, downloads) in queue {
                     for download in downloads {
                         subscribeToProgress(download: download)
                     }
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .downloadCooldownChanged)) { _ in
+                Task {
+                    cooldowns = await DownloadManager.shared.getDownloadCooldowns()
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .downloadsPaused)) { _ in
