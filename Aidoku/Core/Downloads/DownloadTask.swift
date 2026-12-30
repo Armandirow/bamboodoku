@@ -19,6 +19,7 @@ protocol DownloadTaskDelegate: AnyObject, Sendable {
     func downloadFinished(download: Download) async
     func downloadFailed(download: Download) async
     func downloadCancelled(download: Download) async
+    func downloadCooldownChanged(sourceKey: String, until: Date?) async
 }
 
 // performs the actual download operations
@@ -37,6 +38,11 @@ actor DownloadTask: Identifiable {
     private(set) var running: Bool = false
 
     private static let maxConcurrentPageTasks = 5
+    static let slowPause: TimeInterval = 30
+
+    /// The next chapter doesn't start before this, after a slow one.
+    private var cooldownUntil: Date?
+    private var waiter: Task<Void, Never>?
 
     private static let maxPageRetries = 3
     private static let retryBaseDelay: TimeInterval = 1
@@ -46,10 +52,11 @@ actor DownloadTask: Identifiable {
         case pageProcessorFailed
     }
 
-    init(id: String, cache: DownloadCache, downloads: [Download]) {
+    init(id: String, cache: DownloadCache, downloads: [Download], cooldownUntil: Date? = nil) {
         self.id = id
         self.cache = cache
         self.downloads = downloads
+        self.cooldownUntil = cooldownUntil
     }
 
     func setDelegate(delegate: DownloadTaskDelegate?) {
@@ -66,6 +73,7 @@ actor DownloadTask: Identifiable {
 
     func pause() async {
         running = false
+        await stopWaiting()
         for (i, download) in downloads.enumerated() where download.status == .queued || download.status == .downloading {
             downloads[i].status = .paused
         }
@@ -80,6 +88,9 @@ actor DownloadTask: Identifiable {
             // cancel specific chapter download
             let wasRunning = running
             running = false
+            if index == 0 {
+                startCooldownIfFetching(downloads[0])
+            }
             downloads[index].status = .cancelled
             if index == 0 {
                 pages = []
@@ -100,6 +111,9 @@ actor DownloadTask: Identifiable {
         } else if let manga {
             let wasRunning = running
             running = false
+            if let first = downloads.first, first.mangaIdentifier == manga {
+                startCooldownIfFetching(first)
+            }
             Task {
                 var cancelled: IndexSet = []
                 for i in downloads.indices where downloads[i].mangaIdentifier == manga {
@@ -136,6 +150,7 @@ actor DownloadTask: Identifiable {
             downloads.removeAll()
             // remove cached tmp directories
             Task {
+                await stopWaiting()
                 for manga in manga {
                     cache.directory(for: manga)
                         .contentsIncludingHidden
@@ -167,7 +182,14 @@ extension DownloadTask {
         // done with all downloads
         if downloads.isEmpty {
             running = false
+            await stopWaiting()
             await delegate?.taskFinished(task: self)
+            return
+        }
+
+        // wait out the pause after a slow chapter; a single waiter calls back in here
+        if let cooldownUntil, cooldownUntil > .now {
+            await wait(until: cooldownUntil)
             return
         }
 
@@ -199,6 +221,31 @@ extension DownloadTask {
             downloads.removeFirst()
             await next()
         }
+    }
+
+    private func startCooldownIfFetching(_ download: Download) {
+        if download.slow == true && download.status == .downloading {
+            cooldownUntil = .now + Self.slowPause
+        }
+    }
+
+    private func wait(until date: Date) async {
+        guard waiter == nil else { return }
+        waiter = Task {
+            try? await Task.sleep(nanoseconds: UInt64(max(date.timeIntervalSinceNow, 0) * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            waiter = nil
+            await delegate?.downloadCooldownChanged(sourceKey: id, until: nil)
+            await next()
+        }
+        await delegate?.downloadCooldownChanged(sourceKey: id, until: date)
+    }
+
+    private func stopWaiting() async {
+        guard let waiter else { return }
+        waiter.cancel()
+        self.waiter = nil
+        await delegate?.downloadCooldownChanged(sourceKey: id, until: nil)
     }
 
     struct NetworkPage {
@@ -290,7 +337,8 @@ extension DownloadTask {
             }
         }
 
-        if AppSettings.downloads.parallel.get() {
+        // slow downloads fetch one page at a time
+        if AppSettings.downloads.parallel.get() && download.slow != true {
             // download pages from the network concurrently
             await withTaskGroup(of: PageDownloadResult.self) { taskGroup in
                 let groupSize = max(1, min(source.config?.maximumParallelRequests ?? Self.maxConcurrentPageTasks, Self.maxConcurrentPageTasks))
@@ -475,6 +523,10 @@ extension DownloadTask {
     }
 
     private func handleChapterDownloadFinish(download: Download) async {
+        if download.slow == true {
+            cooldownUntil = .now + Self.slowPause
+        }
+
         let tmpDirectory = cache.tmpDirectory(for: download.chapterIdentifier)
 
         if failedPages == pages.count {

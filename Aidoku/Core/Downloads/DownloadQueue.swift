@@ -309,6 +309,8 @@ extension DownloadQueue: DownloadTaskDelegate {
 
     func taskPaused(task _: DownloadTask) async {}
 
+    func downloadCooldownChanged(sourceKey _: String, until _: Date?) async {}
+
     func taskFinished(task: DownloadTask) async {
         tasks.removeValue(forKey: task.id)
         queue.removeValue(forKey: task.id)
