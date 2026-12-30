@@ -99,4 +99,58 @@ private actor SpyDelegate: DownloadTaskDelegate {
         await wait(0.2)
         #expect(await spy.finished == 1)
     }
+
+    private func makeFetchingTask(_ source: String, chapters: [String]) async -> (DownloadTask, SpyDelegate, DownloadCache) {
+        SlowPageProtocol.reset()
+        let manga = AidokuRunner.Manga(sourceKey: source, key: "manga", title: "Manga")
+        let cache = await DownloadCache()
+        cache.directory(sourceKey: source).removeItem()
+        let downloads = chapters.map {
+            var download = Download.from(manga: manga, chapter: .init(key: $0))
+            download.slow = true
+            return download
+        }
+        let task = DownloadTask(id: source, cache: cache, downloads: downloads, sourceProvider: DownloadTask.pagedSource)
+        let spy = SpyDelegate()
+        await task.setDelegate(delegate: spy)
+        return (task, spy, cache)
+    }
+
+    @Test func pausingMidChapterKeepsEveryPage() async {
+        let source = "pause-midway"
+        let (task, _, cache) = await makeFetchingTask(source, chapters: ["1"])
+        let compress = AppSettings.downloads.compress.get()
+        AppSettings.downloads.compress.set(false)
+        defer {
+            AppSettings.downloads.compress.set(compress)
+            cache.directory(sourceKey: source).removeItem()
+        }
+
+        await task.resume()
+        for _ in 0..<200 where SlowPageProtocol.requests(for: "/\(source)/1/3") == 0 {
+            await wait(0.02)
+        }
+        await task.pause()
+        await task.resume()
+        await wait(2.5)
+
+        let directory = cache.directory(for: ChapterIdentifier(sourceKey: source, mangaKey: "manga", chapterKey: "1"))
+        let pages = directory.contentsIncludingHidden
+            .map { $0.deletingPathExtension().lastPathComponent }
+            .filter { Int($0) != nil }
+        #expect(pages.sorted() == ["001", "002", "003", "004", "005", "006"])
+    }
+
+    @Test func cancellingAnotherChapterDoesNotRestartTheCurrentOne() async {
+        let source = "cancel-other"
+        let (task, _, cache) = await makeFetchingTask(source, chapters: ["1", "2"])
+        defer { cache.directory(sourceKey: source).removeItem() }
+
+        await task.resume()
+        await wait(0.4)
+        await task.cancel(chapter: .init(sourceKey: source, mangaKey: "manga", chapterKey: "2"))
+        await wait(2)
+
+        #expect(SlowPageProtocol.requests(for: "/\(source)/1/1") == 1)
+    }
 }

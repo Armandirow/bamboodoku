@@ -92,6 +92,40 @@ import Testing
         }
     }
 
+    @Test func expiryDoesNotOverrideTheUsersPause() async {
+        await withQueuedDownload { queue in
+            await queue.pause()
+            await queue.expire()
+            #expect(await !queue.resumeIfExpired())
+            #expect(await queue.paused)
+        }
+    }
+
+    @Test func aChapterAddedAfterEmptyingAPausedSourceStillDownloads() async {
+        SlowPageProtocol.reset()
+        let cache = await DownloadCache()
+        let queue = DownloadQueue(cache: cache, sourceProvider: DownloadTask.pagedSource)
+        let manga = AidokuRunner.Manga(sourceKey: "readd-test", key: "manga", title: "Manga")
+        cache.directory(sourceKey: manga.sourceKey).removeItem()
+        let compress = AppSettings.downloads.compress.get()
+        AppSettings.downloads.compress.set(false)
+        defer {
+            AppSettings.downloads.compress.set(compress)
+            cache.directory(sourceKey: manga.sourceKey).removeItem()
+            UserDefaults.standard.removeObject(forKey: "Data.downloadQueueState")
+        }
+        let second = ChapterIdentifier(sourceKey: manga.sourceKey, mangaKey: manga.key, chapterKey: "2")
+
+        await queue.add(chapters: [.init(key: "1")], manga: manga)
+        await queue.pause()
+        await queue.cancelDownload(for: .init(sourceKey: manga.sourceKey, mangaKey: manga.key, chapterKey: "1"))
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        await queue.add(chapters: [.init(key: "2")], manga: manga)
+        try? await Task.sleep(nanoseconds: 2_500_000_000)
+
+        #expect(cache.directory(for: second).exists)
+    }
+
     private func withQueuedDownload(_ body: (DownloadQueue) async -> Void) async {
         let cache = await DownloadCache()
         let queue = DownloadQueue(cache: cache)

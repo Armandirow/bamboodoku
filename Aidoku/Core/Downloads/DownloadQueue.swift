@@ -33,8 +33,15 @@ actor DownloadQueue {
 
     private static let taskIdentifier = (Bundle.main.bundleIdentifier ?? "") + ".download"
 
-    init(cache: DownloadCache, onCompletion: (() -> Void)? = nil) {
+    private let sourceProvider: DownloadTask.SourceProvider
+
+    init(
+        cache: DownloadCache,
+        onCompletion: (() -> Void)? = nil,
+        sourceProvider: @escaping DownloadTask.SourceProvider = DownloadTask.installedSource
+    ) {
         self.cache = cache
+        self.sourceProvider = sourceProvider
         self.onCompletion = onCompletion
     }
 
@@ -77,7 +84,7 @@ actor DownloadQueue {
     private func initAndResumeTasks() async {
         for (sourceKey, downloads) in queue {
             if tasks[sourceKey] == nil {
-                let task = DownloadTask(id: sourceKey, cache: cache, downloads: downloads)
+                let task = DownloadTask(id: sourceKey, cache: cache, downloads: downloads, sourceProvider: sourceProvider)
                 await task.setDelegate(delegate: self)
                 tasks[sourceKey] = task
             }
@@ -99,8 +106,10 @@ actor DownloadQueue {
     }
 
     func expire() async {
-        await pause()
+        guard !paused else { return } // the user's pause stands
+        paused = true
         expired = true
+        await pauseTasks()
     }
 
     /// Resumes a queue that iOS paused. Returns whether it did.
@@ -114,6 +123,10 @@ actor DownloadQueue {
     func pause() async {
         paused = true
         expired = false
+        await pauseTasks()
+    }
+
+    private func pauseTasks() async {
 
         if #available(iOS 26.0, *) {
             if let task = bgTask as? BGContinuedProcessingTask {
@@ -169,8 +182,9 @@ actor DownloadQueue {
                 queue[manga.sourceKey] = [download]
             } else {
                 queue[manga.sourceKey]?.append(download)
-                await tasks[manga.sourceKey]?.add(download: download)
             }
+            // a task can outlive its queue entry, so it hears about every download
+            await tasks[manga.sourceKey]?.add(download: download)
         }
         totalDownloads += downloads.count
         bgTask?.progress.totalUnitCount = Int64(totalDownloads)
@@ -337,6 +351,13 @@ extension DownloadQueue: DownloadTaskDelegate {
     }
 
     func taskFinished(task: DownloadTask) async {
+        // downloads added while the task was winding down
+        if queue[task.id]?.isEmpty == false {
+            if !paused {
+                await task.resume()
+            }
+            return
+        }
         tasks.removeValue(forKey: task.id)
         queue.removeValue(forKey: task.id)
         saveQueueState()
