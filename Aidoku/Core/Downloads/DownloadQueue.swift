@@ -116,7 +116,8 @@ actor DownloadQueue {
         chapters: [AidokuRunner.Chapter],
         manga: AidokuRunner.Manga,
         autoStart: Bool = true,
-        keepPaused: Bool = false // don't resume a queue that was paused while it had downloads
+        keepPaused: Bool = false, // don't resume a queue that was paused while it had downloads
+        slow: Bool = false
     ) async -> [Download] {
         let stayPaused = keepPaused && paused && !queue.isEmpty
         var downloads: [Download] = []
@@ -139,7 +140,10 @@ actor DownloadQueue {
             tmpDirectory.removeItem() // remove in case it exists from a previous failed download
             tmpDirectory.createDirectory()
 
-            let download = Download.from(manga: manga, chapter: chapter)
+            var download = Download.from(manga: manga, chapter: chapter)
+            if slow {
+                download.slow = true
+            }
             downloads.append(download)
             if queue[manga.sourceKey] == nil {
                 queue[manga.sourceKey] = [download]

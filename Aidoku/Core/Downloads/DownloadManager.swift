@@ -201,7 +201,7 @@ extension DownloadManager {
     }
 
     /// Download unread chapters for a manga.
-    func downloadUnread(manga: AidokuRunner.Manga, limit: Int? = nil) async {
+    func downloadUnread(manga: AidokuRunner.Manga, limit: Int? = nil, slow: Bool = false) async {
         if let limit, limit <= 0 { return }
 
         let readingHistory = await CoreDataManager.shared.getReadingHistory(mangaId: manga.identifier)
@@ -224,12 +224,17 @@ extension DownloadManager {
             }
         }
 
-        await download(manga: manga, chapters: chaptersToDownload)
+        await download(manga: manga, chapters: chaptersToDownload, slow: slow)
     }
 
     /// Download given chapters from a manga.
-    func download(manga: AidokuRunner.Manga, chapters: [AidokuRunner.Chapter], keepPaused: Bool = false) async {
-        let downloads = await queue.add(chapters: chapters, manga: manga, keepPaused: keepPaused)
+    func download(
+        manga: AidokuRunner.Manga,
+        chapters: [AidokuRunner.Chapter],
+        keepPaused: Bool = false,
+        slow: Bool = false
+    ) async {
+        let downloads = await queue.add(chapters: chapters, manga: manga, keepPaused: keepPaused, slow: slow)
         NotificationCenter.default.post(
             name: .downloadsQueued,
             object: downloads

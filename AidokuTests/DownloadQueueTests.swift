@@ -50,4 +50,28 @@ import Testing
         }
         #expect(await !queue.hasQueuedDownloads())
     }
+
+    @Test func addMarksDownloadsSlow() async {
+        let cache = await DownloadCache()
+        let queue = DownloadQueue(cache: cache)
+        let manga = AidokuRunner.Manga(sourceKey: "slow-test", key: "manga", title: "Manga")
+        defer {
+            cache.directory(sourceKey: manga.sourceKey).removeItem()
+            UserDefaults.standard.removeObject(forKey: "Data.downloadQueueState")
+        }
+
+        await queue.add(chapters: [.init(key: "1")], manga: manga, autoStart: false, slow: true)
+
+        #expect(await queue.queue["slow-test"]?.first?.slow == true)
+    }
+
+    @Test func queueSavedWithoutSlowFlagStillDecodes() throws {
+        let manga = AidokuRunner.Manga(sourceKey: "slow-test", key: "manga", title: "Manga")
+        let data = try JSONEncoder().encode(Download.from(manga: manga, chapter: .init(key: "1")))
+        let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(object["slow"] == nil)
+
+        let decoded = try JSONDecoder().decode(Download.self, from: data)
+        #expect(decoded.slow == nil)
+    }
 }

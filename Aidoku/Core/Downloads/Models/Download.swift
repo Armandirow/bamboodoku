@@ -27,6 +27,8 @@ struct Download: Equatable, Sendable, Codable {
     var progress: Int = 0
     var total: Int = 0
 
+    var slow: Bool? // paced to avoid rate limits; optional so older saved queues decode
+
     var manga: AidokuRunner.Manga
     var chapter: AidokuRunner.Chapter
 
