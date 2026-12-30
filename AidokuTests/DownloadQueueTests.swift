@@ -74,4 +74,36 @@ import Testing
         let decoded = try JSONDecoder().decode(Download.self, from: data)
         #expect(decoded.slow == nil)
     }
+
+    @Test func reopeningResumesAnExpiredQueue() async {
+        await withQueuedDownload { queue in
+            await queue.expire()
+            #expect(await queue.paused)
+            #expect(await queue.resumeIfExpired())
+            #expect(await !queue.paused)
+        }
+    }
+
+    @Test func reopeningLeavesAUserPausedQueuePaused() async {
+        await withQueuedDownload { queue in
+            await queue.pause()
+            #expect(await !queue.resumeIfExpired())
+            #expect(await queue.paused)
+        }
+    }
+
+    private func withQueuedDownload(_ body: (DownloadQueue) async -> Void) async {
+        let cache = await DownloadCache()
+        let queue = DownloadQueue(cache: cache)
+        let manga = AidokuRunner.Manga(sourceKey: "expiry-test", key: "manga", title: "Manga")
+        let background = AppSettings.downloads.background.get()
+        AppSettings.downloads.background.set(false)
+        defer {
+            AppSettings.downloads.background.set(background)
+            cache.directory(sourceKey: manga.sourceKey).removeItem()
+            UserDefaults.standard.removeObject(forKey: "Data.downloadQueueState")
+        }
+        await queue.add(chapters: [.init(key: "1")], manga: manga, autoStart: false)
+        await body(queue)
+    }
 }

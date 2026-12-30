@@ -21,6 +21,10 @@ actor DownloadQueue {
     private var progressBlocks: [ChapterIdentifier: (Int, Int) -> Void] = [:]
 
     private(set) var paused = false
+    /// Set when iOS ended the background task, so the pause wasn't the user's choice.
+    private var expired = false
+    /// When each waiting source starts its next chapter.
+    private(set) var cooldowns: [String: Date] = [:]
     private var registeredTask = false
     private var totalDownloads: Int = 0
     private var completedDownloads: Int = 0
@@ -40,6 +44,7 @@ actor DownloadQueue {
 
     func start() async {
         paused = false
+        expired = false
 
         guard !queue.isEmpty else { return }
 
@@ -82,6 +87,7 @@ actor DownloadQueue {
 
     func resume() async {
         paused = false
+        expired = false
 
         // one or the other: start() may hand off to a background task, which creates the tasks itself
         if #available(iOS 26.0, *), AppSettings.downloads.background.get(), bgTask == nil {
@@ -92,8 +98,22 @@ actor DownloadQueue {
         }
     }
 
+    func expire() async {
+        await pause()
+        expired = true
+    }
+
+    /// Resumes a queue that iOS paused. Returns whether it did.
+    @discardableResult
+    func resumeIfExpired() async -> Bool {
+        guard expired else { return false }
+        await resume()
+        return true
+    }
+
     func pause() async {
         paused = true
+        expired = false
 
         if #available(iOS 26.0, *) {
             if let task = bgTask as? BGContinuedProcessingTask {
@@ -275,7 +295,7 @@ extension DownloadQueue {
 
             task.expirationHandler = {
                 Task {
-                    await DownloadManager.shared.pauseDownloads()
+                    await DownloadManager.shared.expireDownloads()
                     await self.setBackgroundTask(nil)
                 }
                 task.setTaskCompleted(success: false)
@@ -286,10 +306,12 @@ extension DownloadQueue {
                 await self.initAndResumeTasks()
 
                 // wait until downloads complete
-                while true {
-                    if await self.queue.isEmpty {
-                        break
+                while await !self.queue.isEmpty {
+                    // the expiration handler has already completed the task
+                    if await self.bgTask == nil {
+                        return
                     }
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
                 }
 
                 await self.setBackgroundTask(nil)
@@ -309,7 +331,10 @@ extension DownloadQueue: DownloadTaskDelegate {
 
     func taskPaused(task _: DownloadTask) async {}
 
-    func downloadCooldownChanged(sourceKey _: String, until _: Date?) async {}
+    func downloadCooldownChanged(sourceKey: String, until: Date?) async {
+        cooldowns[sourceKey] = until
+        NotificationCenter.default.post(name: .downloadCooldownChanged, object: nil)
+    }
 
     func taskFinished(task: DownloadTask) async {
         tasks.removeValue(forKey: task.id)

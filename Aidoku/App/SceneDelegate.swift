@@ -71,6 +71,9 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         Task {
             await YearInReviewManager.shared.generateIfAvailable()
         }
+        Task {
+            await DownloadManager.shared.resumeExpiredDownloads()
+        }
     }
 
     func sceneDidEnterBackground(_ scene: UIScene) {

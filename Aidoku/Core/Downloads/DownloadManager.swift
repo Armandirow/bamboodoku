@@ -308,6 +308,23 @@ extension DownloadManager {
         await queue.queue
     }
 
+    /// Pause because iOS ended the background task; undone when the app is next opened.
+    func expireDownloads() async {
+        await queue.expire()
+        NotificationCenter.default.post(name: .downloadsPaused, object: nil)
+        invalidateDownloadedMangaCache()
+    }
+
+    func resumeExpiredDownloads() async {
+        guard await queue.resumeIfExpired() else { return }
+        NotificationCenter.default.post(name: .downloadsResumed, object: nil)
+        invalidateDownloadedMangaCache()
+    }
+
+    func getDownloadCooldowns() async -> [String: Date] {
+        await queue.cooldowns
+    }
+
     func pauseDownloads() async {
         await queue.pause()
         NotificationCenter.default.post(name: .downloadsPaused, object: nil)

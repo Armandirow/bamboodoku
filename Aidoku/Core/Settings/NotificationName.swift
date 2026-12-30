@@ -57,6 +57,7 @@ extension Notification.Name {
     static let downloadsQueued = Self("downloadsQueued")
     static let downloadsPaused = Self("downloadsPaused")
     static let downloadsResumed = Self("downloadsResumed")
+    static let downloadCooldownChanged = Self("downloadCooldownChanged")
 
     // browse
     static let filterExternalSources = Self("filterExternalSources")
