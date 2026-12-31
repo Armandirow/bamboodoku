@@ -3,6 +3,7 @@ package eu.kanade.domain.chapter.interactor
 import dev.zacsweers.metro.Inject
 import eu.kanade.domain.download.interactor.DeleteDownload
 import logcat.LogPriority
+import mihon.bamboodoku.sync.SuwayomiSync
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.chapter.model.ChapterUpdate
@@ -17,6 +18,7 @@ class SetReadStatus(
     private val deleteDownload: DeleteDownload,
     private val mangaRepository: MangaRepository,
     private val chapterRepository: ChapterRepository,
+    private val suwayomiSync: SuwayomiSync,
 ) {
 
     private val mapper = { chapter: Chapter, read: Boolean ->
@@ -45,6 +47,8 @@ class SetReadStatus(
             logcat(LogPriority.ERROR, e)
             return Result.InternalError(e)
         }
+
+        suwayomiSync.sync(chaptersToUpdate.map { it.mangaId })
 
         if (read && downloadPreferences.removeAfterMarkedAsRead.get()) {
             chaptersToUpdate

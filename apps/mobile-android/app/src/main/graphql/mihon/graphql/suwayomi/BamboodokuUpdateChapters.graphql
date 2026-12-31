@@ -1,0 +1,17 @@
+mutation BamboodokuUpdateChapters(
+  $ids: [Int!]!,
+  $read: Boolean!,
+  $page: Int!,
+) {
+  updateChapters(
+    input: {
+      ids: $ids,
+      patch: {
+        isRead: $read,
+        lastPageRead: $page,
+      },
+    },
+  ) {
+    __typename
+  }
+}

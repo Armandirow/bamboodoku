@@ -72,6 +72,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.withContext
 import logcat.LogPriority
+import mihon.bamboodoku.sync.SuwayomiSync
 import mihon.core.metro.AppCoroutineScope
 import mihon.domain.chapter.interactor.FilterChaptersForDownload
 import mihon.domain.source.interactor.UpdateMangaFromRemote
@@ -128,6 +129,7 @@ class MangaViewModel(
     private val setMangaChapterFlags: SetMangaChapterFlags,
     private val setMangaDefaultChapterFlags: SetMangaDefaultChapterFlags,
     private val setReadStatus: SetReadStatus,
+    private val suwayomiSync: SuwayomiSync,
     private val updateChapter: UpdateChapter,
     private val updateManga: UpdateManga,
     private val getCategories: GetCategories,
@@ -329,6 +331,7 @@ class MangaViewModel(
                 )
                 isRefreshingData.value = false
             }
+            suwayomiSync.sync(listOf(mangaId))
         }
     }
 
@@ -342,6 +345,7 @@ class MangaViewModel(
                 fetchChapters = true,
             )
             isRefreshingData.value = false
+            suwayomiSync.sync(listOf(mangaId))
         }
     }
 

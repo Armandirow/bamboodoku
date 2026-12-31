@@ -400,6 +400,8 @@ apollo {
             endpointUrl.set("http://localhost:4567/api/graphql")
             schemaFile.set(file("$srcDir/suwayomi.graphqls"))
         }
+
+        mapScalarToKotlinString("LongString")
     }
 }
 

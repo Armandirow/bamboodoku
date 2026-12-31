@@ -77,6 +77,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import logcat.LogPriority
+import mihon.bamboodoku.sync.SuwayomiSync
 import mihon.core.metro.AppCoroutineScope
 import tachiyomi.core.common.preference.toggle
 import tachiyomi.core.common.util.system.logcat
@@ -116,6 +117,7 @@ class ReaderViewModel(
     private val downloadPreferences: DownloadPreferences,
     private val trackPreferences: TrackPreferences,
     private val trackChapter: TrackChapter,
+    private val suwayomiSync: SuwayomiSync,
     private val getManga: GetManga,
     private val getChaptersByMangaId: GetChaptersByMangaId,
     private val getNextChapters: GetNextChapters,
@@ -702,6 +704,7 @@ class ReaderViewModel(
                         lastPageRead = chapter.lastPageRead
                     },
                 )
+                if (onComplete) syncWithSuwayomi()
             }
         }
     }
@@ -738,7 +741,15 @@ class ReaderViewModel(
      */
     fun saveHistory() {
         // Immediate so the read time is taken when the reader pauses
-        appScope.launch(Dispatchers.Main.immediate) { updateHistory() }
+        appScope.launch(Dispatchers.Main.immediate) {
+            updateHistory()
+            // behind the pending page writes, so what is sent includes them
+            progressWrites.withLock { syncWithSuwayomi() }
+        }
+    }
+
+    private fun syncWithSuwayomi() {
+        manga?.let { suwayomiSync.sync(listOf(it.id)) }
     }
 
     /**

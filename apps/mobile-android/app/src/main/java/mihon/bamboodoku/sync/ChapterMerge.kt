@@ -1,6 +1,9 @@
 package mihon.bamboodoku.sync
 
+import kotlinx.serialization.Serializable
+
 /** What both sides keep about a chapter. A read chapter has no page. */
+@Serializable
 data class ChapterState(val read: Boolean, val page: Int) {
     companion object {
         fun of(read: Boolean, page: Int) = ChapterState(read, if (read) 0 else page)

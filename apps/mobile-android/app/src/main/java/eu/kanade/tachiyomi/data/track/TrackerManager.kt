@@ -44,7 +44,7 @@ class TrackerManager {
         komga,
         mangaUpdates,
         kavita,
-        suwayomi,
+        // no Suwayomi tracker: it marks every earlier chapter read, which mihon.bamboodoku.sync must not undo
         hikka,
         comick,
     )
