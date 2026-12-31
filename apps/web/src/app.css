@@ -1,0 +1,36 @@
+:root{color-scheme:light dark;--page:#f4f4f1;--card:#fcfcfb;--ink:#0b0b0b;--soft:#52514e;
+--line:#e1e0d9;--blue:#2a78d6;--track:#dbe8f8;--good:#0ca30c;--warn:#fab219;--bad:#d03b3b}
+@media(prefers-color-scheme:dark){:root{--page:#0d0d0d;--card:#1a1a19;--ink:#fff;
+--soft:#c3c2b7;--line:#2c2c2a;--blue:#3987e5;--track:#1d2f47}}
+*{box-sizing:border-box}
+body{font:15px/1.45 system-ui,sans-serif;background:var(--page);color:var(--ink);
+max-width:60rem;margin:0 auto;padding:1.25rem 1rem 3rem}
+h1{font-size:1.5rem;margin:0}h2{font-size:1rem;margin:2rem 0 .6rem}
+header{display:flex;flex-wrap:wrap;gap:.75rem;align-items:center;justify-content:space-between}
+.pill{display:inline-block;margin-top:.8rem;background:var(--card);border:1px solid var(--line);border-radius:99px;padding:.3rem .8rem}
+.pill i{display:inline-block;width:.6rem;height:.6rem;border-radius:50%;margin-right:.45rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:.75rem}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(8rem,1fr));gap:.6rem;margin-top:1rem}
+.tiles b{display:block;font-size:1.7rem;font-weight:600}
+small,.soft{color:var(--soft)}
+.row{display:flex;gap:.8rem;align-items:center;margin-bottom:.5rem}
+.row>div{flex:1;min-width:0}
+img{width:3.2rem;aspect-ratio:2/3;object-fit:cover;border-radius:6px;background:var(--track);flex:none}
+.big img{width:6rem}
+.bar{height:8px;border-radius:4px;background:var(--track);overflow:hidden;margin:.35rem 0}
+.bar span{display:block;height:100%;background:var(--blue);border-radius:4px}
+.covers{display:grid;grid-template-columns:repeat(auto-fill,minmax(6.5rem,1fr));gap:.6rem}
+.covers img{width:100%}
+.covers div{font-size:.85rem;overflow:hidden}
+.days{display:grid;grid-template-columns:repeat(7,1fr);gap:2px;text-align:center}
+.days .col{height:7rem;display:flex;flex-direction:column;justify-content:flex-end;align-items:center}
+.days .col span{width:1.5rem;background:var(--blue);border-radius:4px 4px 0 0}
+.days .base{border-top:1px solid var(--line);padding-top:.25rem}
+.bad{color:var(--bad)}
+details{margin-top:1rem}summary{cursor:pointer;font-weight:600}
+form{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr));gap:.7rem;margin-top:.7rem}
+label{display:block;font-size:.85rem;color:var(--soft)}
+input,button{font:inherit;padding:.4rem .6rem;border-radius:8px;border:1px solid var(--line);
+background:var(--page);color:var(--ink);width:100%}
+button{background:var(--blue);color:#fff;border:0;cursor:pointer;align-self:end}
+#offline{color:var(--bad)}
