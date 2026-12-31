@@ -56,7 +56,7 @@ def main():
 
     theirs = gql(LOGIN, {"u": user, "p": password})["login"]["accessToken"]
     gql(
-        "mutation{setUserSettings(input:{userSettings:{autoDownloadNewChapters:true,"
+        "mutation{setUserSettings(input:{userSettings:{autoDownloadNewChapters:false,"
         "excludeEntryWithUnreadChapters:false,excludeUnreadChapters:false,"
         "excludeNotStarted:false}}){clientMutationId}}",
         token=theirs,

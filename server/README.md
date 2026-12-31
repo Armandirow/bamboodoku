@@ -48,3 +48,9 @@ Pacing and the disk floor can be changed on the status page (saved in
 `feeder/feeder.py`.
 
 Files that exist are given to every follower without using a turn.
+
+On the status page, each series can be turned off, limited to a range of chapter
+numbers, or told to leave new chapters alone (`feeder-state/series.json`).
+Downloaded chapters outside the range can be deleted, for every account; an
+account the feeder does not watch keeps its file. The feeder turns Suwayomi's
+own auto-download of new chapters off, so new chapters wait while it is stopped.
