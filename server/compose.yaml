@@ -1,0 +1,42 @@
+services:
+  suwayomi:
+    image: ghcr.io/suwayomi/suwayomi-server:preview@sha256:cdd2876a0c04ec42f9edccc7d6532109cbae4189c08d6de2b7bbc2ce55981e0d
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      TZ: Europe/Paris
+      AUTH_MODE: ui_login
+      AUTH_USERNAME: armandirow
+      AUTH_PASSWORD: ${AUTH_PASSWORD}
+      DOWNLOAD_AS_CBZ: "true"
+      WEB_UI_CHANNEL: preview
+      WEB_UI_UPDATE_INTERVAL: "0"
+    ports:
+      - "192.168.1.201:4567:4567"
+    volumes:
+      - ./data:/home/suwayomi/.local/share/Tachidesk
+  feeder:
+    image: python:3.14-alpine@sha256:9d944bbbe74e157fd2489f44c5217fdf29c5edde90a11f1a99626570ae0ce193
+    restart: unless-stopped
+    user: "1000:1000"
+    command: python -u /app/feeder.py
+    depends_on: [suwayomi]
+    env_file:
+      - path: feeder.env
+        required: false
+      - downloader.env
+    environment:
+      TZ: Europe/Paris
+      SUWAYOMI_URL: http://suwayomi:4567/api/graphql
+      AUTH_USERNAME: armandirow
+      AUTH_PASSWORD: ${AUTH_PASSWORD}
+    volumes:
+      - ./feeder:/app:ro
+      - ./feeder-state:/state
+      - ./data/downloads:/downloads:ro
+  web:
+    build: ${WEB_DIR:-./web}
+    restart: unless-stopped
+    depends_on: [feeder]
+    ports:
+      - "192.168.1.201:4568:8080"

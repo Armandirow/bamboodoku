@@ -1,22 +1,50 @@
 # Suwayomi feeder
 
 Downloads the backlog of every library series on the homelab's Suwayomi, slowly.
-Planned downloads belong to the `downloader` account (password in
-`~/stacks/suwayomi/downloader.env`). Status page: http://192.168.1.201:4568,
-main account login.
-Runs as the `feeder` service of `~/stacks/suwayomi/compose.yaml` on `bamboo-docker`.
+Planned downloads belong to the `downloader` account. Status page:
+http://192.168.1.201:4568, main account login.
 
-- Tests: `python3 -B -m unittest`
-- Deploy: `scp feeder.py page.py bamboo-docker:stacks/suwayomi/feeder/ && ssh bamboo-docker 'cd stacks/suwayomi && docker compose restart feeder'`
-- Watch: `ssh bamboo-docker 'cd stacks/suwayomi && docker compose logs -f feeder'`
+`compose.yaml` runs three services in `~/stacks/suwayomi/` on `bamboo-docker`:
+`suwayomi`, `feeder` (this folder, JSON only, not published) and `web`
+(`apps/web`, which serves the page and passes `/api/` to the feeder).
+
+## Secrets
+
+Kept on the VM in `~/stacks/suwayomi/`, never in Git (`chmod 600`):
+
+- `.env`: `AUTH_PASSWORD` (main account)
+- `downloader.env`: `DOWNLOADER_PASSWORD`
+- `feeder.env`, optional: `FEEDER_ACCOUNTS=name:password,name2:password2`
+  (no commas in passwords), then `docker compose up -d`
+
+## Test
+
+`cd server && python3 -B -m unittest`, and `cd apps/web && npm ci && npm run check && npm test`.
+
+## Deploy
+
+From the repository root, with the changes committed:
+
+```sh
+scp server/compose.yaml bamboo-docker:stacks/suwayomi/
+scp server/feeder/*.py bamboo-docker:stacks/suwayomi/feeder/
+scp server/add_account.py bamboo-docker:stacks/suwayomi/
+git archive HEAD apps/web | ssh bamboo-docker 'mkdir -p stacks/suwayomi/web && tar -x -C stacks/suwayomi/web --strip-components=2'
+ssh bamboo-docker 'cd stacks/suwayomi && docker compose up -d --build'
+```
+
+The feeder reads its code at start: after changing only `server/feeder/`, also run
+`ssh bamboo-docker 'cd stacks/suwayomi && docker compose restart feeder'`.
+
+## Run
+
+- Watch: `ssh bamboo-docker 'cd stacks/suwayomi && docker compose logs -f feeder web'`
 - Pause: `docker compose stop feeder` (on the VM)
-- More accounts: put `FEEDER_ACCOUNTS=name:password,name2:password2` in `~/stacks/suwayomi/feeder.env`
-  (`chmod 600`, no commas in passwords), then `docker compose up -d`.
+- New account (created on the server and watched by the feeder):
+  `ssh -t bamboo-docker python3 stacks/suwayomi/add_account.py`
 
-Pacing and the disk floor can be changed on the status page (saved in `feeder-state/settings.json`);
-their defaults are the constants at the top of `feeder.py`.
-
-New account (created on the server and watched by the feeder):
-`ssh -t bamboo-docker python3 stacks/suwayomi/add_account.py`
+Pacing and the disk floor can be changed on the status page (saved in
+`feeder-state/settings.json`); their defaults are the constants at the top of
+`feeder/feeder.py`.
 
 Files that exist are given to every follower without using a turn.
