@@ -14,7 +14,7 @@ import threading
 import time
 import urllib.request
 
-from rules import is_new, read_rules, rule_for, wanted
+from rules import is_new, read_rules, rule_for, waiting, wanted
 
 START_INTERVAL = 180
 MIN_INTERVAL = 60
@@ -98,6 +98,7 @@ def new_state():
         "done": [],  # "reader/chapter" they had once: deleting it must not bring it back
         "files": [],  # chapters the downloader owns
         "turn": "",
+        "deleted": {},  # chapter -> stamp of the deletion request carried out
         "boundaries": {},  # series -> highest chapter number when first seen
         "days": {},  # date -> [planned downloads, failures]
         "errors": [],  # latest failures, newest first
@@ -250,31 +251,42 @@ def on_disk(state, libraries):
 
 
 def remove(state, api, libraries, rules):
-    """Delete the files of the chapters removed on the page, for every account.
+    """Delete once, for every account, each chapter removed on the page.
 
-    Suwayomi keeps a shared file while any account still asks for it.
+    Suwayomi keeps a shared file while any account still asks for it. A copy
+    downloaded by hand afterwards stays.
     """
-    removed = {i for rule in rules.values() for i in rule["removed"]}
-    have = on_disk(state, libraries) & removed
-    if not have:
+    asked = {
+        i: rule.get("asked", {}).get(str(i), 0)
+        for rule in rules.values()
+        for i in rule["removed"]
+    }
+    done = {k: at for k, at in state["deleted"].items() if int(k) in asked}
+    state["deleted"] = done
+    todo = {i for i, stamp in asked.items() if done.get(str(i)) != stamp}
+    if state["pending"]:  # still downloading: taken out of the queue first
+        todo.discard(state["pending"]["chapter"])
+    if not todo:
         return None
+    # forgotten before trying: a lost reply must not leave a file we believe in
+    state["files"] = [i for i in state["files"] if i not in todo]
+    state["done"] = [m for m in state["done"] if int(m.rsplit("/", 1)[1]) not in todo]
     refused = False
     for user in [*libraries, api.downloader]:
         try:
-            api.delete(user, sorted(have))
+            api.delete(user, sorted(todo))
         except (RuntimeError, OSError) as error:
             print(f"could not delete for {user}: {error}", flush=True)
             refused = True
             continue
         for manga in libraries.get(user, []):
             for c in manga["chapters"]:
-                if c["id"] in have:
+                if c["id"] in todo:
                     c["isDownloaded"] = False
-    if refused:  # keep them known as files, so the next tick tries again
+    if refused:  # not marked, so the next tick tries again
         return None
-    state["files"] = [i for i in state["files"] if i not in have]
-    state["done"] = [m for m in state["done"] if int(m.rsplit("/", 1)[1]) not in have]
-    return f"deleted {len(have)} chapters"
+    done.update({str(i): asked[i] for i in todo})
+    return f"deleted {len(todo)} chapters"
 
 
 def drop_unwanted(state, api, libraries, rules, queue):
@@ -306,9 +318,10 @@ def drop_unwanted(state, api, libraries, rules, queue):
     state["pending"] = None
 
 
-def share(state, api, libraries, now):
+def share(state, api, libraries, now, rules=None):
     """Give the downloader and each reader the files that exist. No source request."""
-    have = on_disk(state, libraries)
+    removed = {i for rule in (rules or {}).values() for i in rule["removed"]}
+    have = on_disk(state, libraries) - removed
     if state["pending"]:
         have.discard(state["pending"]["chapter"])
     done = set(state["done"])
@@ -399,6 +412,7 @@ def plan(state, libraries, rules, now):
                 "number": c["chapterNumber"],
                 "name": c.get("name", c["id"]),
                 "downloaded": c["id"] in have,
+                "deleted_at": state["deleted"].get(str(c["id"])),
             }
             for c in chapters
         ]
@@ -410,8 +424,12 @@ def plan(state, libraries, rules, now):
         entry["next"] = [
             c for c in missing if state["hold"].get(str(c["id"]), 0) <= now
         ]
-        entry["urgent"] = bool(entry["next"]) and is_new(
-            rule, entry["next"][0]["chapterNumber"]
+        # once it has failed, a new chapter takes its turn like any other
+        first = entry["next"][0] if entry["next"] else None
+        entry["urgent"] = (
+            first is not None
+            and is_new(rule, first["chapterNumber"])
+            and str(first["id"]) not in state["chapter_fails"]
         )
     return [series[key] for key in sorted(series)]
 
@@ -436,7 +454,7 @@ def step(
     deleted = remove(state, api, libraries, rules)
     if deleted:
         print(deleted, flush=True)
-    shared = share(state, api, libraries, now)
+    shared = share(state, api, libraries, now, rules)
     if shared:
         print(shared, flush=True)
     publish(plan(state, libraries, rules, now))

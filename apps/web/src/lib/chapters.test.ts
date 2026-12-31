@@ -52,6 +52,7 @@ test('a chapter says where it stands', () => {
 test('only a downloaded chapter outside the range can be deleted', () => {
   expect(deletable(chapter({ downloaded: true }))).toBe(true)
   expect(deletable(chapter({ downloaded: true, locked: true }))).toBe(false)
-  expect(deletable(chapter({ downloaded: true, removed: true }))).toBe(false)
+  // deleted once, then downloaded again by hand
+  expect(deletable(chapter({ downloaded: true, removed: true }))).toBe(true)
   expect(deletable(chapter({}))).toBe(false)
 })

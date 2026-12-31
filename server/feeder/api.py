@@ -10,7 +10,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from feeder import DAY, SETTINGS, check_settings, read_settings
-from rules import check_rule, locked, read_rules, rule_for, wanted, write_rules
+from rules import check_rule, locked, read_rules, rule_for, waiting, wanted, write_rules
 
 
 def state_of(view, forced):
@@ -144,7 +144,8 @@ def detail(entry, rule):
                 "id": c["id"],
                 "number": c["number"],
                 "name": str(c["name"]),
-                "downloaded": c["downloaded"] and c["id"] not in removed,
+                "downloaded": c["downloaded"]
+                and not waiting(rule, c["id"], c["deleted_at"]),
                 "wanted": wanted(rule, {"id": c["id"], "chapterNumber": c["number"]}),
                 "locked": locked(rule, c["number"]),
                 "removed": c["id"] in removed,
@@ -162,6 +163,9 @@ def new_rule(entry, old, values):
     # a removed chapter that the new range takes back is wanted again
     back = {c["id"] for c in entry["chapters_list"] if locked(clean, c["number"])}
     clean["removed"] = [i for i in old["removed"] if i not in back]
+    asked = {k: at for k, at in old.get("asked", {}).items() if int(k) not in back}
+    if asked:
+        clean["asked"] = asked
     return clean
 
 
@@ -175,7 +179,8 @@ def with_removed(entry, old, values):
         raise ValueError("chapters")
     if any(locked(old, numbers[i]) for i in ids):
         raise LookupError("locked")
-    return old | {"removed": sorted({*old["removed"], *ids})}
+    asked = old.get("asked", {}) | {str(i): time.time() for i in ids}
+    return old | {"removed": sorted({*old["removed"], *ids}), "asked": asked}
 
 
 def serve(board, api, user, password, settings_path, series_path, changed, port=8000):

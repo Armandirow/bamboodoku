@@ -46,6 +46,12 @@ def locked(rule, number):
     return in_range(rule, number)
 
 
+def waiting(rule, chapter_id, deleted_at):
+    """Asked to be deleted, and not done yet. Each new request has a new stamp."""
+    stamp = rule.get("asked", {}).get(str(chapter_id), 0)
+    return chapter_id in rule["removed"] and deleted_at != stamp
+
+
 def check_rule(values):
     """A clean copy of what the page sends, or ValueError naming the field."""
     if not isinstance(values, dict):

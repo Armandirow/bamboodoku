@@ -15,5 +15,5 @@ export function chapterLine(c: Chapter): string {
 }
 
 export function deletable(c: Chapter): boolean {
-  return c.downloaded && !c.locked && !c.removed
+  return c.downloaded && !c.locked
 }

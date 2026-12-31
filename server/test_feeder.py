@@ -723,6 +723,47 @@ class ControlTests(unittest.TestCase):
         self.run_ticks(1000, 1180, 1360, 1540)
         self.assertEqual(self.api.enqueued, [10, 20, 11, 21])
 
+    def test_a_new_chapter_that_fails_does_not_block_the_other_series(self):
+        self.api.series = {1: [10], 2: [20, 21]}
+        self.run_ticks(1000)
+        self.api.series[1].append(12)
+        self.step(1030)
+        self.api.items[12] = {"state": "ERROR", "tries": 3}
+        self.step(1060)
+        self.step(1660)
+        self.assertEqual(self.api.enqueued, [10, 12, 20])
+
+    def test_a_deleted_chapter_downloaded_again_by_hand_is_left_alone(self):
+        api = self.shared()
+        self.step(1000, api)
+        api.has["me"] = {10}
+        self.step(1030, api)
+        self.assertEqual((api.has["me"], len(api.deleted), api.claims), ({10}, 3, []))
+
+    def test_asking_again_deletes_the_copy_downloaded_by_hand(self):
+        api = self.shared()
+        self.step(1000, api)
+        api.has["me"] = {10}
+        self.rules[ONE]["asked"] = {"10": 1100.0}
+        self.step(1130, api)
+        self.assertEqual(api.has["me"], set())
+
+    def test_a_chapter_taken_back_after_a_lost_reply_is_downloaded_again(self):
+        api = self.shared()
+        delete = api.delete
+
+        def lose_the_reply(user, ids):
+            delete(user, ids)
+            if user == "downloader":
+                raise OSError("timed out")
+
+        api.delete = lose_the_reply
+        self.step(1000, api)
+        api.delete = delete
+        self.rules = {}
+        self.step(1200, api)
+        self.assertEqual(api.enqueued, [10])
+
     def test_auto_download_is_turned_off_once_for_each_account_that_accepts(self):
         self.api.readers = ["me", "you"]
         stop = self.api.stop_auto_download
@@ -825,6 +866,19 @@ class SeriesRouteTests(unittest.TestCase):
         self.save(2, 3)
         self.assertEqual(self.save(3, 2), 400)
         self.assertEqual((self.saved()[ONE]["from"], self.saved()[ONE]["to"]), (2, 3))
+
+    def test_a_chapter_downloaded_again_after_its_deletion_can_be_deleted_again(self):
+        self.save(2, None)
+        self.delete(10)
+        first = self.saved()[ONE]["asked"]["10"]
+        entry = self.view["series"][0]["chapters_list"][0]
+        entry["deleted_at"] = first  # done by the loop, then downloaded by hand
+        chapter = self.fetch("1")[1]["chapters"][0]
+        self.assertEqual((chapter["downloaded"], chapter["removed"]), (True, True))
+        time.sleep(0.01)
+        self.delete(10)
+        self.assertGreater(self.saved()[ONE]["asked"]["10"], first)
+        self.assertFalse(self.fetch("1")[1]["chapters"][0]["downloaded"])
 
     def test_saving_a_wider_range_takes_removed_chapters_back(self):
         self.save(3, None)
