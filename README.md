@@ -13,6 +13,7 @@ A free and open source manga reading application for iOS, iPadOS, and macOS.
 - `server/`: the homelab download feeder, data only (see its README)
 - `apps/web`: the download status page (Svelte)
 - `apps/mobile-ios`: the iOS, iPadOS and macOS app
+- `apps/mobile-android`: the Android app, a Mihon fork
 
 ## Features
 

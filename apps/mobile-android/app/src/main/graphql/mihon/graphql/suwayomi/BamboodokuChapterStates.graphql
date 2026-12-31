@@ -1,0 +1,20 @@
+query BamboodokuChapterStates(
+  $mangaIds: [Int!]!,
+) {
+  chapters(
+    filter: {
+      mangaId: {
+        in: $mangaIds
+      }
+    },
+  ) {
+    nodes {
+      id
+      mangaId
+      sourceOrder
+      isRead
+      lastPageRead
+      lastReadAt
+    }
+  }
+}
