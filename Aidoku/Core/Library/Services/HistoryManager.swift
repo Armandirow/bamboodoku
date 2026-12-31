@@ -75,7 +75,8 @@ extension HistoryManager {
         mangaId: MangaIdentifier,
         chapters: [AidokuRunner.Chapter],
         date: Date = Date(),
-        skipTracker: Tracker? = nil
+        skipTracker: Tracker? = nil,
+        resend: Bool = false
     ) async {
         // mark each manga as read
         let success = await CoreDataManager.shared.container.performBackgroundTask { context in
@@ -101,15 +102,18 @@ extension HistoryManager {
             }
             return success
         }
-        guard success else { return }
-        NotificationCenter.default.post(
-            name: .historyAdded,
-            object: chapters.map {
-                ChapterIdentifier(sourceKey: mangaId.sourceKey, mangaKey: mangaId.mangaKey, chapterKey: $0.key)
-            }
-        )
+        // marked by hand: page trackers are told even if nothing changed here, theirs may be behind
+        guard success || resend else { return }
+        if success {
+            NotificationCenter.default.post(
+                name: .historyAdded,
+                object: chapters.map {
+                    ChapterIdentifier(sourceKey: mangaId.sourceKey, mangaKey: mangaId.mangaKey, chapterKey: $0.key)
+                }
+            )
+        }
         Task {
-            if AppSettings.tracking.updateAfterReading.get() {
+            if success, AppSettings.tracking.updateAfterReading.get() {
                 // update tracker with chapter with largest number
                 if let maxChapter = chapters.max(by: { $0.chapterNumber ?? 0 < $1.chapterNumber ?? 0 }) {
                     await TrackerManager.shared.setCompleted(

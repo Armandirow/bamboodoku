@@ -401,6 +401,8 @@ extension BackupManager {
                 if !result {
                     throw BackupError.history
                 }
+                // restored history is older than what trackers recorded since: do not let that undo it
+                UserDefaults.standard.set(Date(), forKey: ChapterReadProgress.ignoreUnreadBeforeKey)
             }
         }
         let chaptersTask = Task {

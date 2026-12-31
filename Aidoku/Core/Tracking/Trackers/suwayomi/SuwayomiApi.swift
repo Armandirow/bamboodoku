@@ -78,7 +78,18 @@ actor SuwayomiApi {
             .filter { floor($0.chapterNumber ?? 0) <= lastReadChapter }
             .map(\.id)
         guard !ids.isEmpty else { return }
+        try await updateChapters(sourceKey: sourceKey, ids: ids, patch: .init(isRead: true))
+    }
 
+    func updateReadProgress(sourceKey: String, chapterIds: [Int], progress: ChapterReadProgress) async throws {
+        try await updateChapters(
+            sourceKey: sourceKey,
+            ids: chapterIds,
+            patch: .init(isRead: progress.completed, lastPageRead: max(progress.page - 1, 0))
+        )
+    }
+
+    private func updateChapters(sourceKey: String, ids: [Int], patch: SuwayomiChapterProgressPatch) async throws {
         struct UpdatePayload: Encodable {
             let variables: Variables
             let query = """
@@ -97,8 +108,9 @@ actor SuwayomiApi {
             }
         }
 
+        let helper = SuwayomiHelper(sourceKey: sourceKey)
         let _: SuwayomiUpdateChaptersResponse = try await helper.request(
-            body: UpdatePayload(variables: .init(ids: ids, patch: .init(isRead: true)))
+            body: UpdatePayload(variables: .init(ids: ids, patch: patch))
         )
     }
 
@@ -164,13 +176,31 @@ actor SuwayomiApi {
 
         var result: [String: ChapterReadProgress] = [:]
         for chapter in response.data.chapters.nodes {
-            guard chapter.isRead || chapter.lastPageRead > 0 else { continue }
-            result["\(chapter.id)"] = .init(
-                completed: chapter.isRead,
-                page: chapter.isRead ? max(chapter.pageCount, chapter.lastPageRead + 1) : chapter.lastPageRead + 1,
-                date: Date(suwayomiTimestamp: chapter.lastReadAt)
+            result["\(chapter.id)"] = Self.readProgress(
+                isRead: chapter.isRead,
+                lastPageRead: chapter.lastPageRead,
+                lastReadAt: chapter.lastReadAt,
+                pageCount: chapter.pageCount
             )
         }
         return result
+    }
+
+    /// nil for a chapter nobody touched. An unread one that was touched comes back
+    /// with page 0, so that marking it unread on the server reaches the app.
+    static func readProgress(
+        isRead: Bool,
+        lastPageRead: Int,
+        lastReadAt: String,
+        pageCount: Int
+    ) -> ChapterReadProgress? {
+        let touched = (Double(lastReadAt) ?? 0) > 0
+        guard isRead || lastPageRead > 0 || touched else { return nil }
+        let page = if isRead {
+            max(pageCount, lastPageRead + 1)
+        } else {
+            lastPageRead > 0 ? lastPageRead + 1 : 0
+        }
+        return .init(completed: isRead, page: page, date: Date(suwayomiTimestamp: lastReadAt))
     }
 }

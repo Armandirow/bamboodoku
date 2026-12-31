@@ -843,6 +843,11 @@ extension MangaManager {
                             await TrackerManager.shared.bindEnhancedTrackers(manga: result.to)
                             NotificationCenter.default.post(name: .migratedManga, object: result)
                         }
+                        // the history is copied after a new series is linked, or was linked already
+                        // in its own task: a slow or unreachable server must not hold up the migration
+                        Task {
+                            await TrackerManager.shared.pushReadHistory(mangaId: result.to.identifier)
+                        }
                     }
                 }
             }

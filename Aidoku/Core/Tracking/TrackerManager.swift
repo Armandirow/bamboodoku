@@ -47,6 +47,27 @@ actor TrackerManager {
     struct TrackingState: Codable {
         var pendingPageUpdates: [PageTrackUpdate] = []
 
+        /// Updates for one series with the same progress, in the order first seen.
+        static func grouped(_ updates: [PageTrackUpdate]) -> [[PageTrackUpdate]] {
+            struct Key: Hashable {
+                let trackerId: String
+                let trackId: String
+                let progress: ChapterReadProgress
+            }
+            var indices: [Key: Int] = [:]
+            var groups: [[PageTrackUpdate]] = []
+            for update in updates {
+                let key = Key(trackerId: update.trackerId, trackId: update.trackId, progress: update.progress)
+                if let index = indices[key] {
+                    groups[index].append(update)
+                } else {
+                    indices[key] = groups.count
+                    groups.append([update])
+                }
+            }
+            return groups
+        }
+
         @discardableResult
         mutating func finishBatch(_ batch: [PageTrackUpdate], failures: Set<PageTrackUpdate>) -> [PageTrackUpdate] {
             let attempted = Set(batch)
@@ -407,11 +428,18 @@ actor TrackerManager {
 
         for item in trackItems {
             guard let targetTracker = Self.getTracker(id: item.trackerId) as? PageTracker else { continue }
+            // what has not been sent yet is newer than what the tracker says
+            let unsent = Set(
+                trackingState.pendingPageUpdates
+                    .filter { $0.trackerId == item.trackerId && $0.trackId == item.id }
+                    .map(\.chapterId.chapterKey)
+            )
             if let tracker, targetTracker.id != tracker.id {
                 continue // if a specific tracker is provided, only sync that one
             }
             do {
                 let batchProgress = try await targetTracker.getProgress(trackId: item.id, chapters: chapters)
+                    .filter { !unsent.contains($0.key) }
                 if result.isEmpty {
                     result = batchProgress
                 } else {
@@ -437,8 +465,10 @@ actor TrackerManager {
         guard !result.isEmpty else { return }
 
         // create local history
-        let (completed, progressed) = await CoreDataManager.shared.container.performBackgroundTask { [result] context in
+        let ignoreUnreadBefore = UserDefaults.standard.object(forKey: ChapterReadProgress.ignoreUnreadBeforeKey) as? Date
+        let (completed, progressed, unread) = await CoreDataManager.shared.container.performBackgroundTask { [result] context in
             var completed: [String] = []
+            var unread: [ChapterIdentifier] = []
             var progressed: [String: Int] = [:]
 
             var lastRead = Date.distantPast
@@ -480,6 +510,14 @@ actor TrackerManager {
                         completed: false,
                         context: context
                     )
+                } else if
+                    let existingHistory,
+                    existingHistory.completed,
+                    progress.undoesRead(at: existingHistory.dateRead, ignoringBefore: ignoreUnreadBefore)
+                {
+                    // marked unread on the tracker after it was read here
+                    context.delete(existingHistory)
+                    unread.append(chapterId)
                 }
             }
 
@@ -494,10 +532,13 @@ actor TrackerManager {
 
             try? context.save()
 
-            return (completed, progressed)
+            return (completed, progressed, unread)
         }
 
         // post notifications to update ui
+        if !unread.isEmpty {
+            NotificationCenter.default.post(name: .historyRemoved, object: unread)
+        }
         if !completed.isEmpty {
             NotificationCenter.default.post(
                 name: .historyAdded,
@@ -519,6 +560,19 @@ actor TrackerManager {
                 )
             )
         }
+    }
+
+    /// Send everything read here to the page trackers, for history that was copied in.
+    func pushReadHistory(mangaId: MangaIdentifier) async {
+        let chapterKeys = await CoreDataManager.shared.getReadingHistory(mangaId: mangaId)
+            .filter { $0.value.page == -1 }
+            .map(\.key)
+        guard !chapterKeys.isEmpty else { return }
+        await setProgress(
+            mangaId: mangaId,
+            chapters: chapterKeys.map { .init(key: $0) },
+            progress: .init(completed: true, page: 0)
+        )
     }
 
     /// Add all applicable enhanced trackers to a given manga.
@@ -701,25 +755,37 @@ extension TrackerManager {
                 guard !batch.isEmpty else { break }
                 var failures: Set<PageTrackUpdate> = []
 
-                for update in batch {
-                    guard let tracker = TrackerManager.getTracker(id: update.trackerId) as? PageTracker else {
-                        continue // tracker no longer exists, remove the update
+                for group in TrackingState.grouped(batch) {
+                    guard let tracker = TrackerManager.getTracker(id: group[0].trackerId) as? PageTracker else {
+                        continue // tracker no longer exists, remove the updates
                     }
-                    do {
-                        try await tracker.setProgress(
-                            trackId: update.trackId,
-                            chapterId: update.chapterId,
-                            progress: update.progress
-                        )
-                        if update.failCount > 0 {
-                            successes += 1
-                        }
-                    } catch {
-                        LogManager.logger.error("Failed to set tracker progress (\(tracker.id)): \(error)")
-                        if update.failCount >= 2 {
-                            LogManager.logger.warn("Removing failed page update after 3 attempts: \(update)")
-                        } else {
-                            failures.insert(update)
+                    // one request for the whole group if the tracker can, else one each
+                    let requests = tracker is BulkPageTracker ? [group] : group.map { [$0] }
+                    for request in requests {
+                        do {
+                            if request.count > 1, let bulk = tracker as? BulkPageTracker {
+                                try await bulk.setProgress(
+                                    trackId: request[0].trackId,
+                                    chapterIds: request.map(\.chapterId),
+                                    progress: request[0].progress
+                                )
+                            } else {
+                                try await tracker.setProgress(
+                                    trackId: request[0].trackId,
+                                    chapterId: request[0].chapterId,
+                                    progress: request[0].progress
+                                )
+                            }
+                            successes += request.filter { $0.failCount > 0 }.count
+                        } catch {
+                            LogManager.logger.error("Failed to set tracker progress (\(tracker.id)): \(error)")
+                            for update in request {
+                                if update.failCount >= 2 {
+                                    LogManager.logger.warn("Removing failed page update after 3 attempts: \(update)")
+                                } else {
+                                    failures.insert(update)
+                                }
+                            }
                         }
                     }
                 }

@@ -8,7 +8,7 @@
 import AidokuRunner
 import Foundation
 
-final class SuwayomiTracker: EnhancedTracker, PageTracker {
+final class SuwayomiTracker: EnhancedTracker, BulkPageTracker {
     let id = "suwayomi"
     let name = NSLocalizedString("SUWAYOMI")
     let icon = PlatformImage(named: "suwayomi")
@@ -86,6 +86,13 @@ final class SuwayomiTracker: EnhancedTracker, PageTracker {
             chapterId: chapterId,
             progress: progress
         )
+    }
+
+    func setProgress(trackId: String, chapterIds: [ChapterIdentifier], progress: ChapterReadProgress) async throws {
+        let (sourceKey, _) = try getIdParts(from: trackId)
+        let ids = chapterIds.compactMap { Int($0.chapterKey) }
+        guard ids.count == chapterIds.count else { throw SuwayomiTrackerError.invalidId }
+        try await api.updateReadProgress(sourceKey: sourceKey, chapterIds: ids, progress: progress)
     }
 
     func getProgress(trackId: String, chapters: [AidokuRunner.Chapter]) async throws -> [String: ChapterReadProgress] {

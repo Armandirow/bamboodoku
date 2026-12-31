@@ -216,6 +216,7 @@ extension MangaView.ViewModel {
                             {
                         self.readingHistory = [:]
                     }
+                    self.updateReadButton()
                 }
             }
             .store(in: &cancellables)
@@ -711,7 +712,8 @@ extension MangaView.ViewModel {
 
         await HistoryManager.shared.addHistory(
             mangaId: manga.identifier,
-            chapters: chapters
+            chapters: chapters,
+            resend: true
         )
         let date = Int(Date().timeIntervalSince1970)
         for chapter in chapters {
