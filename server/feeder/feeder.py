@@ -14,6 +14,8 @@ import threading
 import time
 import urllib.request
 
+from rules import is_new, read_rules, rule_for, waiting, wanted
+
 START_INTERVAL = 180
 MIN_INTERVAL = 60
 DAILY_CAP = 300
@@ -96,6 +98,8 @@ def new_state():
         "done": [],  # "reader/chapter" they had once: deleting it must not bring it back
         "files": [],  # chapters the downloader owns
         "turn": "",
+        "deleted": {},  # chapter -> stamp of the deletion request carried out
+        "boundaries": {},  # series -> highest chapter number when first seen
         "days": {},  # date -> [planned downloads, failures]
         "errors": [],  # latest failures, newest first
         "total_ok": 0,
@@ -246,9 +250,78 @@ def on_disk(state, libraries):
     return {i for i in have if f"lost{i}" not in state["hold"]}
 
 
-def share(state, api, libraries, now):
+def remove(state, api, libraries, rules):
+    """Delete once, for every account, each chapter removed on the page.
+
+    Suwayomi keeps a shared file while any account still asks for it. A copy
+    downloaded by hand afterwards stays.
+    """
+    asked = {
+        i: rule.get("asked", {}).get(str(i), 0)
+        for rule in rules.values()
+        for i in rule["removed"]
+    }
+    done = {k: at for k, at in state["deleted"].items() if int(k) in asked}
+    state["deleted"] = done
+    todo = {i for i, stamp in asked.items() if done.get(str(i)) != stamp}
+    if state["pending"]:  # still downloading: taken out of the queue first
+        todo.discard(state["pending"]["chapter"])
+    if not todo:
+        return None
+    # forgotten before trying: a lost reply must not leave a file we believe in
+    state["files"] = [i for i in state["files"] if i not in todo]
+    state["done"] = [m for m in state["done"] if int(m.rsplit("/", 1)[1]) not in todo]
+    refused = False
+    for user in [*libraries, api.downloader]:
+        try:
+            api.delete(user, sorted(todo))
+        except (RuntimeError, OSError) as error:
+            print(f"could not delete for {user}: {error}", flush=True)
+            refused = True
+            continue
+        for manga in libraries.get(user, []):
+            for c in manga["chapters"]:
+                if c["id"] in todo:
+                    c["isDownloaded"] = False
+    if refused:  # not marked, so the next tick tries again
+        return None
+    done.update({str(i): asked[i] for i in todo})
+    return f"deleted {len(todo)} chapters"
+
+
+def drop_unwanted(state, api, libraries, rules, queue):
+    """Take the pending chapter out of the queue if the page no longer wants it."""
+    pending = state["pending"]
+    chapter_id = pending["chapter"]
+    chapter = next(
+        (
+            c
+            for library in libraries.values()
+            for manga in library
+            if f"{manga['id']:010}" == pending["series"]
+            for c in manga["chapters"]
+            if c["id"] == chapter_id
+        ),
+        None,
+    )
+    if chapter is None or chapter_id not in queue:
+        return
+    boundary = state["boundaries"].get(pending["series"])
+    if wanted(rule_for(rules, pending["series"], boundary), chapter):
+        return
+    try:
+        api.dequeue(pending["user"], chapter_id)
+    except (RuntimeError, OSError) as error:
+        print(f"could not dequeue chapter {chapter_id}: {error}", flush=True)
+        return
+    del queue[chapter_id]
+    state["pending"] = None
+
+
+def share(state, api, libraries, now, rules=None):
     """Give the downloader and each reader the files that exist. No source request."""
-    have = on_disk(state, libraries)
+    removed = {i for rule in (rules or {}).values() for i in rule["removed"]}
+    have = on_disk(state, libraries) - removed
     if state["pending"]:
         have.discard(state["pending"]["chapter"])
     done = set(state["done"])
@@ -292,7 +365,7 @@ def share(state, api, libraries, now):
     return ", ".join(lines) or None
 
 
-def plan(state, libraries, now):
+def plan(state, libraries, rules, now):
     """One entry per followed series, whoever follows it, in rotation order."""
     have = on_disk(state, libraries)
     done = set(state["done"])
@@ -314,17 +387,35 @@ def plan(state, libraries, now):
             entry["followers"].append(user)
             entry["chapters"].update({c["id"]: c for c in manga["chapters"]})
     for entry in series.values():
-        chapters = entry.pop("chapters").values()
+        chapters = sorted(
+            entry.pop("chapters").values(), key=lambda c: c["sourceOrder"]
+        )
         followers = entry.pop("followers")
+        if chapters:
+            highest = max(c["chapterNumber"] for c in chapters)
+            state["boundaries"].setdefault(entry["key"], highest)
+        rule = rule_for(rules, entry["key"], state["boundaries"].get(entry["key"]))
+        entry["rule"], entry["boundary"] = rule, rule["boundary"]
         missing = sorted(
             (
                 c
                 for c in chapters
                 if c["id"] not in have
+                and wanted(rule, c)
                 and any(f"{user}/{c['id']}" not in done for user in followers)
             ),
-            key=lambda c: c["sourceOrder"],
+            key=lambda c: not is_new(rule, c["chapterNumber"]),
         )
+        entry["chapters_list"] = [
+            {
+                "id": c["id"],
+                "number": c["chapterNumber"],
+                "name": c.get("name", c["id"]),
+                "downloaded": c["id"] in have,
+                "deleted_at": state["deleted"].get(str(c["id"])),
+            }
+            for c in chapters
+        ]
         entry["total"] = len(chapters)
         entry["downloaded"] = sum(c["id"] in have for c in chapters)
         entry["remaining"] = len(missing)
@@ -333,29 +424,44 @@ def plan(state, libraries, now):
         entry["next"] = [
             c for c in missing if state["hold"].get(str(c["id"]), 0) <= now
         ]
+        # once it has failed, a new chapter takes its turn like any other
+        first = entry["next"][0] if entry["next"] else None
+        entry["urgent"] = (
+            first is not None
+            and is_new(rule, first["chapterNumber"])
+            and str(first["id"]) not in state["chapter_fails"]
+        )
     return [series[key] for key in sorted(series)]
 
 
 def upcoming(series, turn, count):
-    """The next (series, chapter) pairs, series taking turns after `turn`."""
+    """The next (series, chapter) pairs: new chapters first, then series in turns."""
     active = [s for s in series if s["next"] and not s["held"]]
-    active.sort(key=lambda s: (s["key"] <= turn, s["key"]))
+    active.sort(key=lambda s: (not s["urgent"], s["key"] <= turn, s["key"]))
     result = []
     for depth in range(count):
         result += [(s, s["next"][depth]) for s in active if depth < len(s["next"])]
     return result[:count]
 
 
-def step(state, api, now, free, save=lambda: None, publish=lambda series: None):
+def step(
+    state, api, now, free, save=lambda: None, publish=lambda series: None, rules=None
+):
     """Do one tick. Returns a line to log, or None."""
     state["hold"] = {k: t for k, t in state["hold"].items() if t > now}
+    rules = rules or {}
     libraries = gather(state, api, now)
-    shared = share(state, api, libraries, now)
+    deleted = remove(state, api, libraries, rules)
+    if deleted:
+        print(deleted, flush=True)
+    shared = share(state, api, libraries, now, rules)
     if shared:
         print(shared, flush=True)
-    publish(plan(state, libraries, now))
+    publish(plan(state, libraries, rules, now))
     queue, running = api.queue()
     message = None
+    if state["pending"]:
+        drop_unwanted(state, api, libraries, rules, queue)
     if state["pending"]:
         busy, message = check_pending(state, api, now, queue, running)
         if busy:
@@ -365,16 +471,20 @@ def step(state, api, now, free, save=lambda: None, publish=lambda series: None):
         return message
     state["sent"] = [t for t in state["sent"] if now - t < DAY]
     limits = with_defaults(state["settings"])
-    if now < state["not_before"] or len(state["sent"]) >= limits["daily_cap"]:
+    paused = now < state["not_before"]
+    blocked = paused or len(state["sent"]) >= limits["daily_cap"]
+    if paused and state["fails"]:
+        return message
+    choice = upcoming(plan(state, libraries, rules, now), state["turn"], 1)
+    # a new chapter waits for neither the pace nor the daily cap
+    urgent = bool(choice) and choice[0][0]["urgent"]
+    if blocked and not urgent:
         return message
     if free < limits["min_free_gb"] * 10**9:
         return f"only {free // 10**9} GB free, not downloading"
-
-    choice = upcoming(plan(state, libraries, now), state["turn"], 1)
     if not choice:
         return message
     series, chapter = choice[0]
-    state["turn"] = series["key"]
     state["pending"] = {
         "user": api.downloader,
         "series": series["key"],
@@ -384,8 +494,10 @@ def step(state, api, now, free, save=lambda: None, publish=lambda series: None):
         "title": series["title"],
         "name": chapter.get("name", chapter["id"]),
     }
-    state["sent"].append(now)
-    state["not_before"] = now + state["interval"]
+    if not urgent:
+        state["turn"] = series["key"]
+        state["sent"].append(now)
+        state["not_before"] = now + state["interval"]
     save()  # pacing is on disk before the source is touched
     try:
         api.enqueue(api.downloader, chapter["id"])
@@ -493,7 +605,7 @@ class Api:
     def library(self, user):
         data = self._call(
             user,
-            "{mangas(condition:{inLibrary:true}){nodes{id title sourceId chapters{nodes{id name sourceOrder isDownloaded}}}}}",
+            "{mangas(condition:{inLibrary:true}){nodes{id title sourceId chapters{nodes{id name sourceOrder chapterNumber isDownloaded}}}}}",
         )
         return [
             {
@@ -509,7 +621,7 @@ class Api:
         try:
             data = self._call(
                 user,
-                "mutation($id:Int!){fetchMangaAndChapters(input:{id:$id,fetchManga:false,fetchChapters:true}){chapters{id name sourceOrder isDownloaded}}}",
+                "mutation($id:Int!){fetchMangaAndChapters(input:{id:$id,fetchManga:false,fetchChapters:true}){chapters{id name sourceOrder chapterNumber isDownloaded}}}",
                 {"id": manga_id},
             )
         except (RuntimeError, OSError) as error:
@@ -546,6 +658,19 @@ class Api:
             {"ids": chapter_ids},
         )
 
+    def delete(self, user, chapter_ids):
+        self._call(
+            user,
+            "mutation($ids:[Int!]!){deleteDownloadedChapters(input:{ids:$ids}){clientMutationId}}",
+            {"ids": chapter_ids},
+        )
+
+    def stop_auto_download(self, user):
+        self._call(
+            user,
+            "mutation{setUserSettings(input:{userSettings:{autoDownloadNewChapters:false}}){clientMutationId}}",
+        )
+
     def dequeue(self, user, chapter_id):
         self._call(
             user,
@@ -561,6 +686,19 @@ def read_accounts(env):
             user, password = entry.strip().split(":", 1)
             accounts[user] = password
     return accounts
+
+
+def stop_auto_downloads(api, stopped):
+    """Suwayomi's own would fetch new chapters whatever the page says."""
+    for user in [*api.readers, api.downloader]:
+        if user in stopped:
+            continue
+        try:
+            api.stop_auto_download(user)
+        except (RuntimeError, OSError) as error:
+            print(f"auto-download still on for {user}: {error}", flush=True)
+        else:
+            stopped.add(user)
 
 
 def load_state(path, now):
@@ -594,16 +732,19 @@ def main():
     api = make_api()
     board = {}
     settings_path = "/state/settings.json"
-    changed = threading.Event()  # set when the page saves settings
+    series_path = "/state/series.json"
+    changed = threading.Event()  # set when the page saves something
     serve(
         board,
         make_api(),
         env["AUTH_USERNAME"],
         env["AUTH_PASSWORD"],
         settings_path,
+        series_path,
         changed,
     )
     path = "/state/state.json"
+    stopped = set()  # accounts whose Suwayomi auto-download is off
     state = load_state(path, time.time())
     save_state(path, state)  # fail at startup if pacing cannot be remembered
     while True:
@@ -612,6 +753,8 @@ def main():
             now, disk = time.time(), shutil.disk_usage("/downloads")
             free = disk.free
             apply_settings(state, read_settings(settings_path), now)
+            rules = read_rules(series_path)  # damaged: skip the tick
+            stop_auto_downloads(api, stopped)
             seen = []
             message = step(
                 state,
@@ -620,6 +763,7 @@ def main():
                 free,
                 save=lambda: save_state(path, state),
                 publish=seen.extend,
+                rules=rules,
             )
             used = folder_size("/downloads")
             board["view"] = snapshot(state, seen, now, free, used, disk.total)
