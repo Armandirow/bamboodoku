@@ -1,6 +1,6 @@
 <script lang="ts">
   import { plural } from './chapters'
-  import { clock, day, failures, keyed } from './format'
+  import { clock, day, failures, keyed, stateLine } from './format'
   import type { Live } from './types'
 
   let { live }: { live: Live } = $props()
@@ -20,6 +20,21 @@
     {/each}
   </section>
 {/if}
+
+<section>
+  <h2>Sources</h2>
+  {#each live.sources as source (source.id)}
+    {const line = $derived(stateLine(source.state, live.now))}
+    <div class="entry">
+      <i class="dot" style="background:var(--{line.colour})"></i>
+      <div class="grow">
+        <b class="cut">{source.name}</b>
+        <div class="soft">{line.text}</div>
+      </div>
+      <span class="soft numbers-right">{source.sent} sur {source.daily_cap} en 24 h<br />rythme : {source.pace} par jour</span>
+    </div>
+  {/each}
+</section>
 
 <section>
   <h2>À suivre</h2>
@@ -49,7 +64,6 @@
     {/each}
   </div>
   <p class="soft">
-    {live.totals.sent} demandes sur 24 h, pour un maximum de {live.totals.daily_cap}. Rythme actuel : {live.totals.pace} par jour.
     {plural(live.totals.total_ok, 'chapitre')} au total.
   </p>
 </section>

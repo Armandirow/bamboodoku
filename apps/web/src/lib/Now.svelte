@@ -4,18 +4,25 @@
 
   let { live }: { live: Live } = $props()
 
-  const item = $derived(live.current[0] ?? live.forced.find((i) => !i.failed))
+  // one per source: they download next to each other
+  const items = $derived([...live.current, ...live.forced].filter((i) => !i.failed).slice(0, 4))
   const line = $derived(stateLine(live.state, live.now))
-  const percent = $derived(Math.floor((item?.progress ?? 0) * 100))
   const following = $derived(live.upcoming[0])
 </script>
 
 <div class="now">
-  {#if item && line.colour !== 'bad'}
-    <img src="/api/cover/{item.manga}" alt="" />
-    <div class="grow">
-      <div class="line"><b>{item.title}</b><span class="soft">{item.chapter}</span><span>{percent} %</span></div>
-      <div class="bar"><i style="width:{percent}%"></i></div>
+  {#if items.length && line.colour !== 'bad'}
+    <div class="grow items">
+      {#each items as item, i (i)}
+        {const percent = $derived(Math.floor(item.progress * 100))}
+        <div class="item">
+          <img src="/api/cover/{item.manga}" alt="" />
+          <div class="grow">
+            <div class="line"><b>{item.title}</b><span class="soft">{item.chapter}</span><span>{percent} %</span></div>
+            <div class="bar"><i style="width:{percent}%"></i></div>
+          </div>
+        </div>
+      {/each}
     </div>
   {:else}
     <i class="dot" style="background:var(--{line.colour})"></i>

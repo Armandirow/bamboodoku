@@ -16,7 +16,7 @@ const chapter = (number: number, changes: Partial<Chapter> = {}): Chapter => ({
 })
 
 const series = (changes: Partial<Series>): Series => ({
-  id: 1, title: 'A', downloaded: 1, total: 2, remaining: 1, held_until: null, cause: null, days_left: 1, ...rule(), ...changes,
+  id: 1, title: 'A', downloaded: 1, total: 2, remaining: 1, held_until: null, cause: null, days_left: 1, source: 'S', ...rule(), ...changes,
 })
 
 test('a range includes both ends, and leaves out chapters without a number', () => {
@@ -69,12 +69,15 @@ test('a rule is put into words', () => {
   expect(ruleText(rule({ from: 700 }))).toBe('dès le 700')
   expect(ruleText(rule({ to: 50 }))).toBe("jusqu'au 50")
   expect(ruleText(rule({ from: 5, to: 9 }))).toBe('5 à 9')
-  expect(ruleText(rule({ enabled: false }))).toBe('coupée')
+  expect(ruleText(rule({ enabled: false, new: false }))).toBe('coupée')
+  expect(ruleText(rule({ enabled: false }))).toBe('nouveaux seulement')
 })
 
 test('a disabled series is never announced as paused or running', () => {
-  expect(group(series({ enabled: false, held_until: 5 }))).toBe('Coupées')
+  expect(group(series({ enabled: false, new: false, held_until: 5 }))).toBe('Coupées')
   expect(group(series({ held_until: 5 }))).toBe('En pause')
+  expect(group(series({ held_until: 5, remaining: 0 }))).toBe('Complètes')
+  expect(group(series({ enabled: false, remaining: 0 }))).toBe('Complètes')
   expect(group(series({}))).toBe('En cours')
   expect(group(series({ remaining: 0 }))).toBe('Complètes')
 })

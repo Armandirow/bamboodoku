@@ -1,14 +1,17 @@
 """Download the backlog of every followed series into Suwayomi, slowly.
 
 Planned downloads belong to a dedicated "downloader" account; readers get the
-files without downloading them again. At most one planned chapter is queued at
-a time, and nothing is added while the queue holds anything else, so downloads
+files without downloading them again. Each source goes at its own pace, next to
+the others: at most one planned chapter of a source is queued at a time, and
+nothing is added while the queue holds another one of that source, so downloads
 a reader forces go next. A small JSON API says what is going on.
 """
 
 import datetime
+import itertools
 import json
 import os
+import re
 import shutil
 import threading
 import time
@@ -38,21 +41,49 @@ SETTINGS = {
 }
 
 
+PACE = ("daily_cap", "delay", "min_delay")  # what a source can have of its own
+
+
 def with_defaults(values):
     return {name: spec[0] for name, spec in SETTINGS.items()} | values
 
 
-def check_settings(values):
-    """A clean copy, or ValueError naming the field."""
+def limits_of(settings, source):
+    """The settings of a source: its own, or the shared ones."""
+    settings = with_defaults(settings)
+    return settings | settings.get("sources", {}).get(source, {})
+
+
+def check_values(values, names):
     if not isinstance(values, dict):
         raise ValueError("settings")
     clean = {}
-    for name, (_, low, high) in SETTINGS.items():
+    for name in names:
+        _, low, high = SETTINGS[name]
         value = values.get(name)
         if type(value) is not int or not low <= value <= high:
             raise ValueError(name)
         clean[name] = value
     return clean
+
+
+def check_settings(values, saved=None):
+    """A clean copy, or ValueError naming the field.
+
+    Sources that `values` does not name stay as `saved`; None drops one.
+    """
+    clean = check_values(values, SETTINGS)
+    given = values.get("sources", {})
+    if not isinstance(given, dict):
+        raise ValueError("sources")
+    sources = dict((saved or {}).get("sources", {}))
+    for source, own in given.items():
+        if not re.fullmatch(r"-?\d{1,20}", source):
+            raise ValueError("sources")
+        sources.pop(source, None)
+        if own is not None:
+            sources[source] = check_values(own, PACE)
+    return clean | ({"sources": sources} if sources else {})
 
 
 def read_settings(path):
@@ -65,12 +96,20 @@ def read_settings(path):
 
 def apply_settings(state, values, now):
     """A new pace takes effect at once, but never cuts a pause after a failure."""
-    if values == with_defaults(state["settings"]):
+    old = state["settings"]
+    if values == with_defaults(old):
         return
     state["settings"] = values
-    state["interval"] = values["delay"]
-    if not state["fails"]:
-        state["not_before"] = min(state["not_before"], now + values["delay"])
+    lanes = [*state["lanes"].items()]
+    if state["start"]:
+        lanes.append((None, state["start"]))
+    for source, lane in lanes:
+        limits, before = limits_of(values, source), limits_of(old, source)
+        if all(limits[name] == before[name] for name in PACE):
+            continue
+        lane["interval"] = limits["delay"]
+        if not lane.get("fails"):
+            lane["not_before"] = min(lane.get("not_before", 0), now + limits["delay"])
 
 
 def folder_size(path):
@@ -86,18 +125,14 @@ def folder_size(path):
 
 def new_state():
     return {
-        "interval": START_INTERVAL,
         "settings": {},  # changes made on the status page
-        "not_before": 0,
-        "fails": 0,
-        "clean_since": 0,
-        "sent": [],
-        "pending": None,
+        "lanes": {},  # source -> its pace and what it downloads, see lane_of
+        "start": {},  # what the lanes of the first tick start from
+        "adopt": None,  # download in progress whose source is not known yet
         "chapter_fails": {},
         "hold": {},  # chapter or series key -> do not touch before this time
         "done": [],  # "reader/chapter" they had once: deleting it must not bring it back
         "files": [],  # chapters the downloader owns
-        "turn": "",
         "deleted": {},  # chapter -> stamp of the deletion request carried out
         "boundaries": {},  # series -> highest chapter number when first seen
         "days": {},  # date -> [planned downloads, failures]
@@ -105,6 +140,26 @@ def new_state():
         "total_ok": 0,
         "total_failed": 0,
     }
+
+
+def lane_of(state, source):
+    """The pace of one source, created the first time it is seen."""
+    if source not in state["lanes"]:
+        state["lanes"][source] = {
+            "source": source,
+            "interval": limits_of(state["settings"], source)["delay"],
+            "not_before": 0,
+            "fails": 0,
+            "clean_since": 0,
+            "sent": [],
+            "pending": None,
+            "turn": "",
+        } | json.loads(json.dumps(state["start"]))
+    return state["lanes"][source]
+
+
+def pending_chapters(state):
+    return {lane["pending"]["chapter"] for lane in state["lanes"].values() if lane["pending"]}
 
 
 def day_of(now):
@@ -131,14 +186,14 @@ def pause_after(fails):
     return min(3600 * 2 ** (fails - 3), MAX_BACKOFF)
 
 
-def fail(state, now, reason):
-    pending = state["pending"]
+def fail(state, lane, now, reason):
+    pending = lane["pending"]
     chapter_id = pending["chapter"]
-    state["fails"] += 1
-    pause = pause_after(state["fails"])
-    state["not_before"] = now + pause
-    state["interval"] = with_defaults(state["settings"])["delay"]
-    state["clean_since"] = now + pause  # the pause itself is not a clean day
+    lane["fails"] += 1
+    pause = pause_after(lane["fails"])
+    lane["not_before"] = now + pause
+    lane["interval"] = limits_of(state["settings"], lane["source"])["delay"]
+    lane["clean_since"] = now + pause  # the pause itself is not a clean day
     state["hold"][pending["series"]] = now + pause  # so the page can say why
     key = str(chapter_id)
     state["chapter_fails"][key] = state["chapter_fails"].get(key, 0) + 1
@@ -155,32 +210,32 @@ def fail(state, now, reason):
         "reason": reason,
     }
     state["errors"] = [error] + state["errors"][:19]
-    state["pending"] = None
+    lane["pending"] = None
     return f"chapter {chapter_id} failed ({reason}), pausing {pause // 60} min"
 
 
-def succeed(state, now):
-    pending = state["pending"]
-    state["fails"] = 0
+def succeed(state, lane, now):
+    pending = lane["pending"]
+    lane["fails"] = 0
     state["chapter_fails"].pop(str(pending["chapter"]), None)
     state["files"].append(pending["chapter"])
     count(state, now, failed=False)
-    state["pending"] = None
-    if not state["clean_since"]:
-        state["clean_since"] = now
-    elif now - state["clean_since"] >= DAY:
-        limits = with_defaults(state["settings"])
+    lane["pending"] = None
+    if not lane["clean_since"]:
+        lane["clean_since"] = now
+    elif now - lane["clean_since"] >= DAY:
+        limits = limits_of(state["settings"], lane["source"])
         floor = min(limits["min_delay"], limits["delay"])
-        state["interval"] = max(floor, state["interval"] / 1.25)
-        state["clean_since"] = now
+        lane["interval"] = max(floor, lane["interval"] / 1.25)
+        lane["clean_since"] = now
 
 
-def check_pending(state, api, now, queue, running):
+def check_pending(state, lane, api, now, queue, running):
     """Returns (still busy, line to log)."""
-    pending = state["pending"]
+    pending = lane["pending"]
     chapter_id = pending["chapter"]
     if pending["user"] != api.downloader:  # left over from an older version
-        state["pending"] = None
+        lane["pending"] = None
         return False, None
 
     item = queue.get(chapter_id)
@@ -190,9 +245,9 @@ def check_pending(state, api, now, queue, running):
         except RuntimeError:  # the source replaced this chapter
             downloaded = False
         if downloaded:
-            succeed(state, now)
+            succeed(state, lane, now)
             return False, f"chapter {chapter_id} downloaded"
-        state["pending"] = None
+        lane["pending"] = None
         if not pending.get("seen"):  # the request may never have arrived
             return False, f"chapter {chapter_id} never reached the queue"
         # real failures stay in the queue as ERROR, so someone removed this one
@@ -211,26 +266,34 @@ def check_pending(state, api, now, queue, running):
             api.dequeue(pending["user"], chapter_id)
         except (RuntimeError, OSError) as error:
             print(f"could not dequeue chapter {chapter_id}: {error}", flush=True)
-        return False, fail(state, now, item.get("errorMessage") or "stuck")
+        return False, fail(state, lane, now, item.get("errorMessage") or "stuck")
     return True, None
 
 
+def source_of(manga):
+    return str(manga.get("source") or "")
+
+
 def gather(state, api, now):
-    """Every reader's library, fetching at most one missing chapter list."""
+    """Every reader's library, fetching at most one missing chapter list per source."""
     libraries = {}
-    fetched = bool(state["fails"]) and now < state["not_before"]
+    fetched = {
+        source
+        for source, lane in state["lanes"].items()
+        if lane["fails"] and now < lane["not_before"]
+    }
     for user in api.users():
         libraries[user] = api.library(user)
         for manga in libraries[user]:
             key = f"{manga['id']:010}"
             if (
                 manga["chapters"]
-                or fetched
+                or source_of(manga) in fetched
                 or manga.get("source") == LOCAL_SOURCE
                 or state["hold"].get(key, 0) > now
             ):
                 continue
-            fetched = True
+            fetched.add(source_of(manga))
             state["hold"][key] = now + DAY
             manga["chapters"] = api.fetch_chapters(user, manga["id"])
             if manga["chapters"]:
@@ -264,8 +327,7 @@ def remove(state, api, libraries, rules):
     done = {k: at for k, at in state["deleted"].items() if int(k) in asked}
     state["deleted"] = done
     todo = {i for i, stamp in asked.items() if done.get(str(i)) != stamp}
-    if state["pending"]:  # still downloading: taken out of the queue first
-        todo.discard(state["pending"]["chapter"])
+    todo -= pending_chapters(state)  # taken out of the queue first
     if not todo:
         return None
     # forgotten before trying: a lost reply must not leave a file we believe in
@@ -289,9 +351,9 @@ def remove(state, api, libraries, rules):
     return f"deleted {len(todo)} chapters"
 
 
-def drop_unwanted(state, api, libraries, rules, queue):
+def drop_unwanted(state, lane, api, libraries, rules, queue):
     """Take the pending chapter out of the queue if the page no longer wants it."""
-    pending = state["pending"]
+    pending = lane["pending"]
     chapter_id = pending["chapter"]
     chapter = next(
         (
@@ -315,15 +377,14 @@ def drop_unwanted(state, api, libraries, rules, queue):
         print(f"could not dequeue chapter {chapter_id}: {error}", flush=True)
         return
     del queue[chapter_id]
-    state["pending"] = None
+    lane["pending"] = None
 
 
 def share(state, api, libraries, now, rules=None):
     """Give the downloader and each reader the files that exist. No source request."""
     removed = {i for rule in (rules or {}).values() for i in rule["removed"]}
     have = on_disk(state, libraries) - removed
-    if state["pending"]:
-        have.discard(state["pending"]["chapter"])
+    have -= pending_chapters(state)
     done = set(state["done"])
     wanted = {api.downloader: sorted(have - set(state["files"]))}
     for user, library in libraries.items():
@@ -380,6 +441,8 @@ def plan(state, libraries, rules, now):
                 {
                     "key": key,
                     "title": manga.get("title", key),
+                    "source": source_of(manga),
+                    "source_name": manga.get("source_name") or source_of(manga),
                     "chapters": {},
                     "followers": [],
                 },
@@ -444,6 +507,19 @@ def upcoming(series, turn, count):
     return result[:count]
 
 
+def adopt(state, series):
+    """Hand what the previous version was doing over to the lanes."""
+    if not series:  # no account could log in: wait for a real look
+        return
+    for s in series:
+        lane_of(state, s["source"])
+    if state["adopt"]:
+        key = state["adopt"]["series"]
+        source = next((s["source"] for s in series if s["key"] == key), "")
+        lane_of(state, source)["pending"] = state["adopt"]
+    state["adopt"], state["start"] = None, {}
+
+
 def step(
     state, api, now, free, save=lambda: None, publish=lambda series: None, rules=None
 ):
@@ -451,76 +527,115 @@ def step(
     state["hold"] = {k: t for k, t in state["hold"].items() if t > now}
     rules = rules or {}
     libraries = gather(state, api, now)
+    if state["adopt"] or state["start"]:
+        adopt(state, plan(state, libraries, rules, now))
     deleted = remove(state, api, libraries, rules)
     if deleted:
         print(deleted, flush=True)
     shared = share(state, api, libraries, now, rules)
     if shared:
         print(shared, flush=True)
-    publish(plan(state, libraries, rules, now))
+    series = plan(state, libraries, rules, now)
+    publish(series)
     queue, running = api.queue()
-    message = None
-    if state["pending"]:
-        drop_unwanted(state, api, libraries, rules, queue)
-    if state["pending"]:
-        busy, message = check_pending(state, api, now, queue, running)
-        if busy:
-            return None
+    lines = []
+    waiting = set()  # sources that already have a chapter on its way
+    for source in {s["source"] for s in series}:
+        lane_of(state, source)
+    for source, lane in sorted(state["lanes"].items()):
+        if lane["pending"]:
+            drop_unwanted(state, lane, api, libraries, rules, queue)
+            if not lane["pending"]:  # a reader may still want it: look again next tick
+                waiting.add(source)
+        if lane["pending"]:
+            busy, line = check_pending(state, lane, api, now, queue, running)
+            lines.append(line)
+            if busy:
+                waiting.add(source)
+    waiting |= {
+        str((item.get("manga") or {}).get("sourceId") or "")
+        for item in queue.values()
+        if item["state"] != "ERROR"
+    }
+    series = plan(state, libraries, rules, now)  # downloads may have ended just now
+    for source, lane in sorted(state["lanes"].items()):
+        if source not in waiting:
+            mine = [s for s in series if s["source"] == source]
+            lines.append(start_next(state, lane, api, mine, now, free, save))
+    return "; ".join(dict.fromkeys(line for line in lines if line)) or None
 
-    if any(item["state"] != "ERROR" for item in queue.values()):
-        return message
-    state["sent"] = [t for t in state["sent"] if now - t < DAY]
-    limits = with_defaults(state["settings"])
-    paused = now < state["not_before"]
-    blocked = paused or len(state["sent"]) >= limits["daily_cap"]
-    if paused and state["fails"]:
-        return message
-    choice = upcoming(plan(state, libraries, rules, now), state["turn"], 1)
+
+def start_next(state, lane, api, series, now, free, save):
+    """Queue the next chapter of one source, if its pace allows."""
+    lane["sent"] = [t for t in lane["sent"] if now - t < DAY]
+    limits = limits_of(state["settings"], lane["source"])
+    paused = now < lane["not_before"]
+    blocked = paused or len(lane["sent"]) >= limits["daily_cap"]
+    if paused and lane["fails"]:
+        return None
+    choice = upcoming(series, lane["turn"], 1)
     # a new chapter waits for neither the pace nor the daily cap
     urgent = bool(choice) and choice[0][0]["urgent"]
-    if blocked and not urgent:
-        return message
+    if not choice or (blocked and not urgent):
+        return None
     if free < limits["min_free_gb"] * 10**9:
         return f"only {free // 10**9} GB free, not downloading"
-    if not choice:
-        return message
-    series, chapter = choice[0]
-    state["pending"] = {
+    entry, chapter = choice[0]
+    lane["pending"] = {
         "user": api.downloader,
-        "series": series["key"],
+        "series": entry["key"],
         "chapter": chapter["id"],
         "since": now,
-        "manga": int(series["key"]),
-        "title": series["title"],
+        "manga": int(entry["key"]),
+        "title": entry["title"],
         "name": chapter.get("name", chapter["id"]),
     }
     if not urgent:
-        state["turn"] = series["key"]
-        state["sent"].append(now)
-        state["not_before"] = now + state["interval"]
+        lane["turn"] = entry["key"]
+        lane["sent"].append(now)
+        lane["not_before"] = now + lane["interval"]
     save()  # pacing is on disk before the source is touched
     try:
         api.enqueue(api.downloader, chapter["id"])
     except RuntimeError as error:
-        return fail(state, now, str(error))
-    return f"queued chapter {chapter['id']} of {series['title']}"
+        return fail(state, lane, now, str(error))
+    return f"queued chapter {chapter['id']} of {entry['title']}"
 
 
 def snapshot(state, series, now, free, used=0, size=0):
     """What the API reports, copied so the HTTP thread never reads live state."""
+    pending = pending_chapters(state)
+    sources, following = [], []
+    for source in sorted({s["source"] for s in series}):
+        lane = lane_of(state, source)
+        mine = [s for s in series if s["source"] == source]
+        following.append(
+            [
+                (int(s["key"]), s["title"], c.get("name", c["id"]))
+                for s, c in upcoming(mine, lane["turn"], 11)
+                if c["id"] not in pending
+            ]
+        )
+        sources.append(
+            {
+                "id": source,
+                "name": mine[0]["source_name"],
+                "pending": lane["pending"] and lane["pending"]["chapter"],
+                "not_before": lane["not_before"],
+                "fails": lane["fails"],
+                "sent": len([t for t in lane["sent"] if now - t < DAY]),
+                "interval": lane["interval"],
+                "limits": limits_of(state["settings"], source),
+                "more": bool(following[-1]),
+            }
+        )
+    mixed = [item for row in itertools.zip_longest(*following) for item in row if item]
     return {
         "updated": now,
         "series": [s | {"id": int(s["key"])} for s in series],
-        "upcoming": [
-            (int(s["key"]), s["title"], c.get("name", c["id"]))
-            for s, c in upcoming(series, state["turn"], 11)
-            if not state["pending"] or c["id"] != state["pending"]["chapter"]
-        ][:10],
-        "pending": state["pending"] and state["pending"]["chapter"],
-        "not_before": state["not_before"],
-        "fails": state["fails"],
-        "sent": len([t for t in state["sent"] if now - t < DAY]),
-        "interval": state["interval"],
+        "sources": sources,
+        "upcoming": mixed[:10],
+        "pending": sorted(pending),
         "free": free,
         "used": used,
         "size": size,
@@ -597,7 +712,7 @@ class Api:
         status = self._call(
             self.downloader,
             "{downloadStatus{state queue{state tries progress errorMessage"
-            " chapter{id name} manga{id title}}}}",
+            " chapter{id name} manga{id title sourceId}}}}",
         )["downloadStatus"]
         items = {item["chapter"]["id"]: item for item in status["queue"]}
         return items, status["state"] == "STARTED"
@@ -605,13 +720,14 @@ class Api:
     def library(self, user):
         data = self._call(
             user,
-            "{mangas(condition:{inLibrary:true}){nodes{id title sourceId chapters{nodes{id name sourceOrder chapterNumber isDownloaded}}}}}",
+            "{mangas(condition:{inLibrary:true}){nodes{id title sourceId source{displayName} chapters{nodes{id name sourceOrder chapterNumber isDownloaded}}}}}",
         )
         return [
             {
                 "id": m["id"],
                 "title": m["title"],
                 "source": m["sourceId"],
+                "source_name": (m["source"] or {}).get("displayName"),
                 "chapters": m["chapters"]["nodes"],
             }
             for m in data["mangas"]["nodes"]
@@ -701,16 +817,25 @@ def stop_auto_downloads(api, stopped):
             stopped.add(user)
 
 
+def take_over(state):
+    """The previous version had one pace for every source: each starts from it."""
+    if "lanes" in state:
+        return state
+    names = ("interval", "not_before", "fails", "clean_since", "sent", "turn")
+    start = {name: state.pop(name) for name in names if name in state}
+    return state | {"start": start, "adopt": state.pop("pending", None)}
+
+
 def load_state(path, now):
     try:
         with open(path) as file:
-            return new_state() | json.load(file)
+            return new_state() | take_over(json.load(file))
     except FileNotFoundError:
         return new_state()
     except ValueError:
         os.replace(path, path + ".broken")
         print("state file unreadable, starting over after 1 h", flush=True)
-        return new_state() | {"not_before": now + 3600}
+        return new_state() | {"start": {"not_before": now + 3600}}
 
 
 def save_state(path, state):
@@ -773,7 +898,8 @@ def main():
         except Exception as error:  # server restarting, network hiccup: try again
             print(f"tick failed: {error}", flush=True)
         # tick faster when the chosen delay is shorter than a tick
-        changed.wait(max(5, min(TICK, state["interval"])))
+        shortest = min((lane["interval"] for lane in state["lanes"].values()), default=TICK)
+        changed.wait(max(5, min(TICK, shortest)))
 
 
 if __name__ == "__main__":

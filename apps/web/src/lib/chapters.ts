@@ -64,7 +64,7 @@ export function spans(all: Chapter[], ids: Set<number>): string {
 }
 
 export function ruleText(rule: Rule): string {
-  if (!rule.enabled) return 'coupée'
+  if (!rule.enabled) return rule.new ? 'nouveaux seulement' : 'coupée'
   const [from, to] = [rule.from, rule.to].map((n) => (n === null ? null : String(n).replace('.', ',')))
   if (from === null) return to === null ? 'tous' : `jusqu'au ${to}`
   return to === null ? `dès le ${from}` : `${from} à ${to}`
@@ -74,8 +74,8 @@ export const GROUPS = ['En cours', 'En pause', 'Complètes', 'Coupées'] as cons
 export type Group = (typeof GROUPS)[number]
 
 export function group(s: Series): Group {
-  if (!s.enabled) return 'Coupées'
-  if (s.held_until !== null) return 'En pause'
+  if (!s.enabled && !s.new) return 'Coupées'
+  if (s.held_until !== null && (s.remaining || !s.total)) return 'En pause'
   return s.remaining ? 'En cours' : 'Complètes'
 }
 

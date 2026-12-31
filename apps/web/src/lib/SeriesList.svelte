@@ -19,7 +19,7 @@
 
   function meta(s: Series): string {
     const which = group(s)
-    return which === 'Complètes' ? '✓ à jour' : ruleText(s)
+    return which === 'Complètes' && s.enabled ? '✓ à jour' : ruleText(s)
   }
 </script>
 
@@ -35,21 +35,23 @@
     {/each}
   </div>
 </div>
+<div class="columns" aria-hidden="true"><span>Chapitres</span><span>Nouveaux</span></div>
 <ul class="rows">
   {#each found as s (s.id)}
-    <li class={{ on: s.id === shown, off: !s.enabled }}>
+    <li class={{ on: s.id === shown, off: !s.enabled && !s.new }}>
       <a href="#serie-{s.id}" aria-current={s.id === shown ? 'true' : undefined}>
         <img src="/api/cover/{s.id}" alt="" loading="lazy" />
         <div class="grow">
-          <b class="cut">{s.title}</b>
+          <b>{s.title}</b>
           <div class="meta cut">
             {s.downloaded} / {s.total} ·
-            {#if group(s) === 'En pause'}<span class="warn">pause après un échec</span>{:else}{meta(s)}{/if}
+            {#if group(s) === 'En pause'}<span class="warn">en pause</span>{:else}{meta(s)}{/if}
           </div>
           <div class="bar"><i style="width:{s.total ? (100 * s.downloaded) / s.total : 0}%"></i></div>
         </div>
       </a>
       <Switch on={s.enabled} label="Télécharger {s.title}" change={(on) => change(`/api/series/${s.id}`, { enabled: on })} />
+      <Switch on={s.new} label="Prendre les nouveaux chapitres de {s.title}" change={(on) => change(`/api/series/${s.id}`, { new: on })} />
     </li>
   {:else}
     <li class="empty">{series.length ? 'Aucune série ne correspond.' : 'Aucune série suivie. Ajoute-en une depuis Suwayomi.'}</li>

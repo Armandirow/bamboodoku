@@ -107,8 +107,8 @@
   {#if notice}<p class="notice" role="alert">{notice} <button type="button" onclick={() => (notice = '')}>Fermer</button></p>{/if}
 </header>
 
-{#if place.tab === 'reglages' && settings}
-  <main class="page"><Settings {settings} totals={live?.totals ?? null} {change} /></main>
+{#if place.tab === 'reglages' && settings && live}
+  <main class="page"><Settings {settings} sources={live.sources} totals={live.totals} {change} /></main>
 {:else if live && place.tab === 'activite'}
   <main class="page"><Activity {live} /></main>
 {:else if live}

@@ -43,7 +43,9 @@ The feeder reads its code at start: after changing only `server/feeder/`, also r
 - New account (created on the server and watched by the feeder):
   `ssh -t bamboo-docker python3 stacks/suwayomi/add_account.py`
 
-Pacing and the disk floor can be changed on the status page (saved in
+Sources download next to each other, each at its own pace, daily cap and pause
+after a failure. Pacing (shared, or one source's own) and the disk floor can be
+changed on the status page (saved in
 `feeder-state/settings.json`); their defaults are the constants at the top of
 `feeder/feeder.py`.
 

@@ -10,9 +10,6 @@ export type Totals = {
   week_failed: number
   total_ok: number
   total_failed: number
-  sent: number
-  daily_cap: number
-  pace: number
   used: number
   disk: number
   free: number
@@ -30,6 +27,7 @@ export type Series = {
   held_until: number | null
   cause: { chapter: string; reason: string } | null
   days_left: number | null
+  source: string
 } & Rule
 
 /** `from` and `to` are chapter numbers; both null means every chapter. */
@@ -55,6 +53,19 @@ export type Setting = { value: number; min: number; max: number }
 
 export type Settings = Record<'daily_cap' | 'delay' | 'min_delay' | 'min_free_gb', Setting>
 
+export type Pace = { daily_cap: number; delay: number; min_delay: number }
+
+/** `own` is null when the source follows the shared settings. */
+export type Source = {
+  id: string
+  name: string
+  state: State
+  sent: number
+  daily_cap: number
+  pace: number
+  own: Pace | null
+}
+
 export type Live = {
   ready: true
   suwayomi: true
@@ -62,6 +73,7 @@ export type Live = {
   updated: number
   state: State
   totals: Totals
+  sources: Source[]
   current: Item[]
   forced: Item[]
   upcoming: Upcoming[]

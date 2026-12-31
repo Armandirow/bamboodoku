@@ -182,7 +182,8 @@
       {plural(s.downloaded, 'chapitre')} sur {s.total}{#if s.enabled && s.days_left !== null}, encore {s.remaining} à prendre
         (environ {plural(Math.max(1, Math.round(s.days_left)), 'jour')}){/if}
     </p>
-    {#if s.enabled && s.held_until !== null}
+    <p class="soft">Source : {s.source}</p>
+    {#if s.held_until !== null && s.remaining}
       <p class="warn">
         En pause, reprise {moment(s.held_until, now)}.{#if s.cause}<br />{s.cause.chapter} : {s.cause.reason}{/if}
       </p>
@@ -211,7 +212,7 @@
         <h2>Télécharger cette série</h2>
         <p class="soft">
           {#if detail.rule.enabled}Couper n'efface rien.{:else if size('gone')}Réactiver reprendra les chapitres supprimés qui sont
-            dans la plage.{:else}Coupée : seuls les nouveaux chapitres peuvent encore arriver.{/if}
+            dans la plage.{:else if detail.rule.new}Coupée : seuls les nouveaux chapitres arrivent encore.{:else}Coupée : plus rien n'arrive.{/if}
         </p>
       </div>
       <Switch on={detail.rule.enabled} label="Télécharger cette série" change={(enabled) => save({ enabled })} />
