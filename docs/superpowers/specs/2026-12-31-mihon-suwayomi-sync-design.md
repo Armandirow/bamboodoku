@@ -21,8 +21,8 @@ Avoir sur Android la même synchro de lecture avec Suwayomi que sur l'iPhone, sa
 - Qu'un serveur éteint bloque la lecture ou affiche des erreurs en boucle.
 
 ## Contraintes
-- Mihon a déjà un suivi Suwayomi : il envoie les chapitres terminés, et ne relit le serveur qu'à certaines actions. On l'étend.
-- L'extension identifie une série par son numéro et un chapitre par « numéro de série + rang dans la source ».
+- Mihon a déjà un suivi Suwayomi : il envoie les chapitres terminés, et ne relit le serveur qu'à certaines actions. Il marque lus tous les chapitres précédents, ce qui annulerait un « non lu » : notre synchro le remplace.
+- L'extension identifie une série par son numéro sur le serveur et garde aussi celui de chaque chapitre.
 - Le dépôt est public : la clé de signature et les identifiants restent hors de Git.
 - Mihon est sous Apache 2.0 : son fichier de licence reste dans son dossier.
 
@@ -32,7 +32,7 @@ Avoir sur Android la même synchro de lecture avec Suwayomi que sur l'iPhone, sa
 
 ## Comportement
 - Récupération : à l'ouverture de l'app ou à son retour au premier plan, à l'ouverture d'une série et pendant la mise à jour de la bibliothèque.
-- Envoi : chapitre terminé (déjà là), chapitre marqué lu ou non lu à la main, page en cours.
+- Envoi : chapitre terminé (déjà là), chapitre marqué lu ou non lu à la main, page en cours. Aussi en quittant l'app.
 - Conflit : le changement le plus récent gagne. Un « non lu » du serveur ne s'applique que s'il est plus récent que la lecture locale, comme sur iOS.
 - Seules les séries de la source Suwayomi sont concernées, avec le compte réglé dans l'extension.
 
@@ -44,7 +44,7 @@ Avoir sur Android la même synchro de lecture avec Suwayomi que sur l'iPhone, sa
 
 ## Terminé quand
 - L'app se compile et les tests de Mihon et les nôtres passent.
-- Sur un émulateur Android branché à ton Suwayomi : lu, non lu et page en cours passent dans les deux sens, et un changement fait hors connexion arrive ensuite.
+- Sur un émulateur Android branché à un Suwayomi d'essai local (ta lecture réelle n'est pas touchée) : lu, non lu et page en cours passent dans les deux sens, et un changement fait hors connexion arrive ensuite.
 
 ## Laissé à la réalisation
 Forme des requêtes, endroit des appels dans Mihon, file d'attente hors connexion, version du JDK.
