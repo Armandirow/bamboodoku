@@ -7,14 +7,14 @@ import java.security.MessageDigest
 /** One small file per server and manga. */
 class FileBaseStore(private val directory: File) : BaseStore {
 
-    override fun load(server: String, serverMangaId: Int): Map<Int, ChapterState> {
+    override fun load(server: String, serverMangaId: Int): Map<Int, Base> {
         val file = file(server, serverMangaId)
         if (!file.exists()) return emptyMap()
         // a damaged file only means the next sync merges as if it were the first one
-        return runCatching { Json.decodeFromString<Map<Int, ChapterState>>(file.readText()) }.getOrDefault(emptyMap())
+        return runCatching { Json.decodeFromString<Map<Int, Base>>(file.readText()) }.getOrDefault(emptyMap())
     }
 
-    override fun save(server: String, serverMangaId: Int, bases: Map<Int, ChapterState>) {
+    override fun save(server: String, serverMangaId: Int, bases: Map<Int, Base>) {
         directory.mkdirs()
         val file = file(server, serverMangaId)
         val temporary = File(directory, "${file.name}.tmp")

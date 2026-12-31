@@ -4,7 +4,9 @@ import com.apollographql.apollo.ApolloClient
 import com.apollographql.apollo.api.ApolloResponse
 import com.apollographql.apollo.api.Operation
 import com.apollographql.apollo.network.okHttpClient
+import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.online.HttpSource
+import eu.kanade.tachiyomi.source.sourcePreferences
 import kotlinx.coroutines.Dispatchers
 import mihon.graphql.suwayomi.BamboodokuChapterStatesQuery
 import mihon.graphql.suwayomi.BamboodokuUpdateChaptersMutation
@@ -24,7 +26,9 @@ class GraphQlSyncServer(private val sourceManager: SourceManager) : SyncServer {
             .okHttpClient(source.client)
             .dispatcher(Dispatchers.IO)
             .build()
-        return baseUrl
+        // each account has its own reading state; the name is only used hashed, in a file name
+        val login = (source as? ConfigurableSource)?.sourcePreferences()?.getString("Login (Basic Auth)", "")
+        return "$baseUrl|${login.orEmpty()}"
     }
 
     override suspend fun chapters(mangaIds: List<Int>): List<ServerChapter> {
@@ -40,8 +44,9 @@ class GraphQlSyncServer(private val sourceManager: SourceManager) : SyncServer {
         }
     }
 
-    override suspend fun update(chapterIds: List<Int>, read: Boolean, page: Int) {
-        client.mutation(BamboodokuUpdateChaptersMutation(chapterIds, read, page)).execute().checked()
+    override suspend fun update(chapterIds: List<Int>, read: Boolean, page: Int): Map<Int, Int> {
+        return client.mutation(BamboodokuUpdateChaptersMutation(chapterIds, read, page)).execute().checked()
+            .updateChapters!!.chapters.associate { it.id to it.lastPageRead }
     }
 
     private fun <D : Operation.Data> ApolloResponse<D>.checked(): D {

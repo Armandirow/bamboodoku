@@ -15,6 +15,9 @@ class SuwayomiSyncEngineTest {
         val updates = mutableListOf<Update>()
         var unreachable = false
 
+        /** The server has not opened the chapter's pages yet: it stores page 0. */
+        var clamps = false
+
         /** Throws on the update holding this chapter. */
         var failOn: Int? = null
 
@@ -29,10 +32,12 @@ class SuwayomiSyncEngineTest {
             return rows.values.filter { it.mangaId in mangaIds }
         }
 
-        override suspend fun update(chapterIds: List<Int>, read: Boolean, page: Int) {
+        override suspend fun update(chapterIds: List<Int>, read: Boolean, page: Int): Map<Int, Int> {
             if (failOn in chapterIds) error("connection lost")
             updates += Update(chapterIds, read, page)
-            chapterIds.forEach { rows[it] = rows.getValue(it).copy(read = read, page = page, lastReadAt = 1000) }
+            val stored = if (clamps) 0 else page
+            chapterIds.forEach { rows[it] = rows.getValue(it).copy(read = read, page = stored, lastReadAt = 1000) }
+            return chapterIds.associateWith { stored }
         }
     }
 
@@ -44,7 +49,7 @@ class SuwayomiSyncEngineTest {
         var pageTurned: LocalChapter? = null
 
         fun put(id: Long, serverId: Int?, order: Int?, read: Boolean = false, page: Int = 0) {
-            rows[id] = LocalChapter(id, serverId, order, read, page, readAt = null)
+            rows[id] = LocalChapter(id, "$id", serverId, order, read, page, readAt = null)
         }
 
         override suspend fun chapters(mangaId: Long) = rows.values.toList()
@@ -58,11 +63,11 @@ class SuwayomiSyncEngineTest {
     }
 
     private class FakeStore : BaseStore {
-        val saved = mutableMapOf<Pair<String, Int>, Map<Int, ChapterState>>()
+        val saved = mutableMapOf<Pair<String, Int>, Map<Int, Base>>()
 
         override fun load(server: String, serverMangaId: Int) = saved[server to serverMangaId].orEmpty()
 
-        override fun save(server: String, serverMangaId: Int, bases: Map<Int, ChapterState>) {
+        override fun save(server: String, serverMangaId: Int, bases: Map<Int, Base>) {
             saved[server to serverMangaId] = bases
         }
     }
@@ -191,5 +196,66 @@ class SuwayomiSyncEngineTest {
 
         library.rows.getValue(1).read shouldBe true
         server.updates shouldBe listOf(Update(listOf(11), read = true, page = 0))
+    }
+
+    @Test
+    fun aRenumberedChapterTakesTheServerState() = runTest {
+        server.put(11, read = true, lastReadAt = 100, order = 1)
+        server.put(12, order = 2)
+        library.put(1, serverId = 11, order = 1)
+        library.put(2, serverId = 12, order = 2)
+        sync()
+
+        // a chapter inserted before shifts the orders: the phone keeps its rows by order
+        server.put(10, order = 1)
+        server.put(11, read = true, lastReadAt = 100, order = 2)
+        server.put(12, order = 3)
+        library.rows[1] = library.rows.getValue(1).copy(serverId = 10)
+        library.rows[2] = library.rows.getValue(2).copy(serverId = 11)
+        library.put(3, serverId = 12, order = 3)
+        sync()
+
+        server.updates.shouldBeEmpty()
+        library.rows.getValue(1).read shouldBe false
+        library.rows.getValue(2).read shouldBe true
+    }
+
+    @Test
+    fun aRecreatedChapterTakesTheServerState() = runTest {
+        server.put(11, read = true, lastReadAt = 100)
+        library.put(1, serverId = 11, order = 1)
+        sync()
+
+        // cleared from the database, then added again with the same row id
+        library.put(1, serverId = 11, order = 1)
+        library.rows[1] = library.rows.getValue(1).copy(row = "1 again")
+        sync()
+
+        server.updates.shouldBeEmpty()
+        library.rows.getValue(1).read shouldBe true
+    }
+
+    @Test
+    fun aServerIdUnknownThereIsNotMatchedByOrder() = runTest {
+        server.put(12, read = true, lastReadAt = 100, order = 1)
+        library.put(1, serverId = 11, order = 1)
+
+        sync()
+
+        library.rows.getValue(1).read shouldBe false
+    }
+
+    @Test
+    fun keepsAPageTheServerCouldNotStore() = runTest {
+        server.put(11)
+        server.clamps = true
+        library.put(1, serverId = 11, order = 1)
+        library.rows[1] = library.rows.getValue(1).copy(page = 5)
+
+        sync()
+        sync()
+
+        library.rows.getValue(1).page shouldBe 5
+        server.updates.last() shouldBe Update(listOf(11), read = false, page = 5)
     }
 }

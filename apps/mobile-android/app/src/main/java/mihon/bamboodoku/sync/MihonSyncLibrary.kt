@@ -35,6 +35,7 @@ class MihonSyncLibrary(
 
     private fun Chapter.toLocal(readAt: Long?) = LocalChapter(
         id = id,
+        row = "$id:${dateFetch.toEpochMilliseconds()}",
         serverId = (memo["id"] as? JsonPrimitive)?.intOrNull,
         // the extension's address for a chapter is "<manga> <order>"
         sourceOrder = url.substringAfter(' ', "").toIntOrNull(),

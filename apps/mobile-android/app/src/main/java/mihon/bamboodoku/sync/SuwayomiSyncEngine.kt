@@ -3,6 +3,7 @@ package mihon.bamboodoku.sync
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
 
@@ -12,6 +13,8 @@ data class SyncedManga(val id: Long, val serverId: Int)
 /** [readAt] is in epoch seconds. */
 data class LocalChapter(
     val id: Long,
+    /** Changes when the phone's database entry is made again, even with the same id. */
+    val row: String,
     val serverId: Int?,
     val sourceOrder: Int?,
     val read: Boolean,
@@ -23,7 +26,9 @@ interface SyncServer {
     /** Identifies the server, so what was agreed with another one is not reused. */
     suspend fun key(): String
     suspend fun chapters(mangaIds: List<Int>): List<ServerChapter>
-    suspend fun update(chapterIds: List<Int>, read: Boolean, page: Int)
+
+    /** Returns the page the server stored for each chapter, which may not be the one sent. */
+    suspend fun update(chapterIds: List<Int>, read: Boolean, page: Int): Map<Int, Int>
 }
 
 interface SyncLibrary {
@@ -32,10 +37,14 @@ interface SyncLibrary {
     suspend fun save(id: Long, state: ChapterState)
 }
 
-/** The state last agreed with the server, by server chapter id. */
+/** The state last agreed with the server and the phone's entry it was agreed for. */
+@Serializable
+data class Base(val state: ChapterState, val row: String)
+
+/** By server chapter id. */
 interface BaseStore {
-    fun load(server: String, serverMangaId: Int): Map<Int, ChapterState>
-    fun save(server: String, serverMangaId: Int, bases: Map<Int, ChapterState>)
+    fun load(server: String, serverMangaId: Int): Map<Int, Base>
+    fun save(server: String, serverMangaId: Int, bases: Map<Int, Base>)
 }
 
 class SuwayomiSyncEngine(
@@ -60,31 +69,51 @@ class SuwayomiSyncEngine(
         val byId = remote.associateBy { it.id }
         val byOrder = remote.associateBy { it.sourceOrder }
         val saved = store.load(key, manga.serverId)
+        val idOfRow = saved.entries.associate { it.value.row to it.key }
         val bases = saved.toMutableMap()
-        // chapters to send, grouped by what is sent for them
-        val pushes = mutableMapOf<Pair<Boolean, Int>, MutableList<Pair<Int, ChapterState>>>()
+        // chapters to send with the phone's entry, grouped by what is sent for them
+        val pushes = mutableMapOf<Pair<Boolean, Int>, MutableList<Pair<Int, String>>>()
 
         try {
             library.chapters(manga.id).forEach { local ->
-                val chapter = local.serverId?.let(byId::get) ?: local.sourceOrder?.let(byOrder::get) ?: return@forEach
+                // the order only stands in for a missing id: an unknown id is another chapter
+                val chapter = if (local.serverId != null) {
+                    byId[local.serverId]
+                } else {
+                    local.sourceOrder?.let(byOrder::get)
+                } ?: return@forEach
                 val state = ChapterState.of(local.read, local.page)
-                val merge = merge(bases[chapter.id], state, chapter, local.readAt)
+                val previous = saved[chapter.id]
+                // the source renumbered its chapters, or the entry was made again: what the phone
+                // holds may belong to another chapter, so it is never sent
+                val moved = (previous != null && previous.row != local.row) ||
+                    idOfRow[local.row].let { it != null && it != chapter.id }
+                val merge = if (moved) {
+                    val server = ChapterState.of(chapter.read, chapter.page)
+                    Merge(push = false, apply = server.takeIf { it != state }, base = server)
+                } else {
+                    merge(previous?.state, state, chapter, local.readAt)
+                }
                 val apply = merge.apply
                 when {
                     // the page is sent even for a read chapter: that is what moves the server's read date
                     merge.push -> pushes.getOrPut(local.read to local.page) { mutableListOf() }
-                        .add(chapter.id to merge.base)
-                    apply == null -> bases[chapter.id] = merge.base
+                        .add(chapter.id to local.row)
+                    apply == null -> bases[chapter.id] = Base(merge.base, local.row)
                     // the reader may have written since the chapters were listed
                     library.chapter(local.id)?.let { ChapterState.of(it.read, it.page) } == state -> {
                         library.save(local.id, apply)
-                        bases[chapter.id] = merge.base
+                        bases[chapter.id] = Base(merge.base, local.row)
                     }
                 }
             }
             pushes.forEach { (sent, chapters) ->
-                server.update(chapters.map { it.first }, read = sent.first, page = sent.second)
-                bases.putAll(chapters)
+                val (read, page) = sent
+                val stored = server.update(chapters.map { it.first }, read, page)
+                chapters.forEach { (id, row) ->
+                    // a page the server did not keep stays a local change, sent again next time
+                    bases[id] = Base(ChapterState.of(read, stored[id] ?: page), row)
+                }
             }
         } finally {
             if (bases != saved) store.save(key, manga.serverId, bases)

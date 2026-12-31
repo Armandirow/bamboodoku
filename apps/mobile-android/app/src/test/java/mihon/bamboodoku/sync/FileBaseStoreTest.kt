@@ -10,7 +10,10 @@ class FileBaseStoreTest {
     @TempDir
     lateinit var directory: File
 
-    private val bases = mapOf(11 to ChapterState(read = true, page = 0), 12 to ChapterState(read = false, page = 4))
+    private val bases = mapOf(
+        11 to Base(ChapterState(read = true, page = 0), row = "1:100"),
+        12 to Base(ChapterState(read = false, page = 4), row = "2:100"),
+    )
 
     @Test
     fun roundTrips() {

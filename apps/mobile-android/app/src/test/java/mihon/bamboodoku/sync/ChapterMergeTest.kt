@@ -72,4 +72,19 @@ class ChapterMergeTest {
     fun bothChangedUnknownLocalTimeKeepsLocal() {
         merge(page(2), read, remote(false, 8, 200), null) shouldBe Merge(true, null, read)
     }
+
+    @Test
+    fun bothChangedLocalReadBeatsAServerPage() {
+        merge(page(3), read, remote(false, 8, 200), 100) shouldBe Merge(true, null, read)
+    }
+
+    @Test
+    fun bothChangedLocalReadBeatsAServerUnread() {
+        merge(page(3), read, remote(false, 0, 200), 100) shouldBe Merge(true, null, read)
+    }
+
+    @Test
+    fun resetServerKeepsTheLocalPage() {
+        merge(page(5), page(5), remote(false, 0, 0), 100) shouldBe Merge(true, null, page(5))
+    }
 }

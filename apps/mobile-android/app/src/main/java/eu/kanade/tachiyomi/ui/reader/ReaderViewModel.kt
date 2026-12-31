@@ -700,7 +700,8 @@ class ReaderViewModel(
                 val chapter = readerChapter.chapter
                 updateChapter.await(
                     ChapterUpdate(chapter.id) {
-                        read = chapter.read
+                        // only a chapter finished here: what is in memory may predate a synced "read"
+                        if (onComplete) read = chapter.read
                         lastPageRead = chapter.lastPageRead
                     },
                 )

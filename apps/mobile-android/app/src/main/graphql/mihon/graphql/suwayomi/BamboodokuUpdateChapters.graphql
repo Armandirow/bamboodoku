@@ -12,6 +12,9 @@ mutation BamboodokuUpdateChapters(
       },
     },
   ) {
-    __typename
+    chapters {
+      id
+      lastPageRead
+    }
   }
 }

@@ -39,12 +39,13 @@ fun merge(base: ChapterState?, local: ChapterState, remote: ServerChapter, local
         }
         local == base -> true
         server == base -> false
-        else -> localReadAt != null && remote.lastReadAt > localReadAt
+        // both changed: the history time may be old, so it never takes back a read
+        else -> !local.read && localReadAt != null && remote.lastReadAt > localReadAt
     }
-    // a server that was reset, or another account, has never seen the chapter: it unmarks nothing
-    val wouldUnmark = local.read && !server.read && remote.lastReadAt == 0L
+    // a server that was reset, or another account, never saw the chapter: it takes nothing back
+    val untouched = !server.read && server.page == 0 && remote.lastReadAt == 0L
 
-    return if (serverWins && !wouldUnmark) {
+    return if (serverWins && !untouched) {
         Merge(push = false, apply = server, base = server)
     } else {
         Merge(push = true, apply = null, base = local)
