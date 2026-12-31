@@ -792,6 +792,7 @@ class SeriesRouteTests(unittest.TestCase):
         seen = []
         feeder.step(state, fake, 1000, FREE, publish=seen.extend)
         self.view = feeder.snapshot(state, seen, 1000, FREE)
+        fake.items.clear()  # these items lack the names the page shows
         self.changed = threading.Event()
         server = api_module.serve(
             {"view": self.view}, fake, "me", "secret",
@@ -846,6 +847,18 @@ class SeriesRouteTests(unittest.TestCase):
             {"enabled": True, "from": 2, "to": 3, "new": True, "boundary": 3, "removed": []},
         )
         self.assertTrue(self.changed.is_set())
+
+    def test_a_change_leaves_the_other_settings_as_saved(self):
+        self.save(2, 3)
+        self.assertEqual(self.fetch("1", {"enabled": False})[0], 200)
+        self.assertEqual(self.fetch("1", {"new": False})[0], 200)
+        saved = self.saved()[ONE]
+        self.assertEqual(
+            [saved[name] for name in ("enabled", "from", "to", "new")], [False, 2, 3, False]
+        )
+        self.assertEqual(self.fetch("1", {"from": 9})[0], 400)
+        for empty in ({}, [], {"nothing": 1}):
+            self.assertEqual(self.fetch("1", empty)[0], 400)
 
     def test_deleting_a_locked_chapter_is_refused(self):
         self.save(2, None)
@@ -902,6 +915,23 @@ class SeriesRouteTests(unittest.TestCase):
         for route in ("1", "1/delete"):
             self.assertEqual(self.fetch(route, {}, self.auth)[0], 415)
         self.assertFalse(os.path.exists(self.path))
+
+    def test_the_status_gives_a_saved_rule_before_the_next_tick(self):
+        self.save(2, 3, enabled=False, new=False)
+        request = urllib.request.Request(self.url.replace("series/", "status"), headers=self.auth)
+        with urllib.request.urlopen(request) as reply:
+            row = json.loads(reply.read())["series"][0]
+        self.assertEqual(
+            {name: row[name] for name in ("enabled", "from", "to", "new")},
+            {"enabled": False, "from": 2, "to": 3, "new": False},
+        )
+
+    def test_the_status_survives_a_damaged_rule_file(self):
+        with open(self.path, "w") as file:
+            file.write("{")
+        request = urllib.request.Request(self.url.replace("series/", "status"), headers=self.auth)
+        with urllib.request.urlopen(request) as reply:
+            self.assertTrue(json.loads(reply.read())["series"][0]["enabled"])
 
     def test_the_status_says_a_series_is_disabled(self):
         reply = api_module.status(self.view, {}, feeder.with_defaults({}), 1000)

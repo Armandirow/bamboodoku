@@ -60,6 +60,10 @@ def upcoming_by_series(upcoming):
     ]
 
 
+def shown(rule):
+    return {name: rule[name] for name in ("enabled", "from", "to", "new")}
+
+
 def series_rows(view):
     per_day = min(view["settings"]["daily_cap"], DAY / view["interval"])
     remaining = [s["remaining"] for s in view["series"] if not s["held"]]
@@ -76,7 +80,7 @@ def series_rows(view):
         rows.append(
             {name: s[name] for name in ("id", "title", "downloaded", "total", "remaining")}
             | {"held_until": held_until, "cause": cause, "days_left": days_left}
-            | {"enabled": s["rule"]["enabled"]}
+            | shown(s["rule"])
         )
     return rows
 
@@ -138,7 +142,7 @@ def detail(entry, rule):
     """What the page shows when a series is opened."""
     removed = set(rule["removed"])
     return {
-        "rule": {name: rule[name] for name in ("enabled", "from", "to", "new")},
+        "rule": shown(rule),
         "chapters": [
             {
                 "id": c["id"],
@@ -156,8 +160,11 @@ def detail(entry, rule):
 
 
 def new_rule(entry, old, values):
-    """The rule to keep after the page saved `values`."""
-    clean = check_rule(values)
+    """The rule to keep after the page saved `values`, which may name only some settings."""
+    now = shown(old)
+    if not isinstance(values, dict) or not now.keys() & values.keys():
+        raise ValueError("rule")
+    clean = check_rule(now | values)
     numbers = [c["number"] for c in entry["chapters_list"]]
     clean["boundary"] = max(numbers, default=old["boundary"])
     # a removed chapter that the new range takes back is wanted again
@@ -288,7 +295,18 @@ def serve(board, api, user, password, settings_path, series_path, changed, port=
                     queue, _ = api.queue()
             except (OSError, RuntimeError):
                 queue = None
-            body = status(board.get("view"), queue, read_settings(settings_path), time.time())
+            view = board.get("view")
+            if view:
+                try:  # a rule just saved shows at once, not after the next tick
+                    rules = read_rules(series_path)
+                    series = [
+                        s | {"rule": rule_for(rules, s["key"], s["boundary"])}
+                        for s in view["series"]
+                    ]
+                    view = view | {"series": series}
+                except ValueError:
+                    pass
+            body = status(view, queue, read_settings(settings_path), time.time())
             self.reply("application/json", json.dumps(body).encode(), "no-store")
 
         def send_cover(self, manga_id):

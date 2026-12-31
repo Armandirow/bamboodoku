@@ -1,9 +1,13 @@
-import type { Status } from './types'
+import type { Live, Status } from './types'
 
-export type View = { status: Status | null; offline: boolean }
+/** `trouble` says why what is shown may be old. */
+export type View = { status: Status | null; trouble: '' | 'offline' | 'suwayomi' | 'starting' }
 
-/** `reply` is null when the read failed: keep what was shown. */
+export const live = (status: Status | null): Live | null => (status?.ready && status.suwayomi ? status : null)
+
+/** `reply` is null when the read failed. The last full data stays, with whatever is being typed in it. */
 export function next(previous: View, reply: Status | null): View {
-  if (reply === null) return { status: previous.status, offline: true }
-  return { status: reply, offline: false }
+  if (reply === null) return { status: previous.status, trouble: 'offline' }
+  if (live(reply) || !live(previous.status)) return { status: reply, trouble: '' }
+  return { status: previous.status, trouble: reply.ready ? 'suwayomi' : 'starting' }
 }

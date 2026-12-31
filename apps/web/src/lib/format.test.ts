@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { keyed, moment, saved, size, stateLine } from './format'
+import { failures, keyed, moment, refusal, size, stateLine } from './format'
 
 const now = new Date(2026, 11, 31, 12, 0).getTime() / 1000
 
@@ -25,9 +25,20 @@ test('two identical names still get distinct keys', () => {
   expect(keyed(['a', 'b', 'a'], (v) => v).map(([key]) => key)).toEqual(['a#0', 'b#0', 'a#1'])
 })
 
-test('only a rejected value is called refused', () => {
-  expect(saved(200)).toBe('✓ Enregistré')
-  expect(saved(400)).toBe('✕ Valeur refusée')
-  expect(saved(502)).toBe('✕ Pas enregistré')
-  expect(saved(null)).toBe('✕ Pas enregistré')
+test('a refusal says what to do about it', () => {
+  expect(refusal(200)).toBe('')
+  expect(refusal(409)).toContain('dans la plage')
+  expect(refusal(400)).toContain('refusée')
+  // it may have been done: never claim the opposite
+  expect(refusal(null)).toContain('Vérifie')
+  expect(refusal(504)).toContain('Vérifie')
+})
+
+test('failures of one series for one reason are told once, latest first', () => {
+  const at = (at: number, manga: number, chapter: string, reason = '403') => ({ at, manga, title: `S${manga}`, chapter, reason })
+  expect(failures([at(9, 1, 'c3'), at(8, 2, 'c1'), at(7, 1, 'c2'), at(6, 1, 'c3'), at(5, 1, 'c1', 'vide')])).toEqual([
+    { at: 9, manga: 1, title: 'S1', reason: '403', count: 3, chapters: ['c3', 'c2'] },
+    { at: 8, manga: 2, title: 'S2', reason: '403', count: 1, chapters: ['c1'] },
+    { at: 5, manga: 1, title: 'S1', reason: 'vide', count: 1, chapters: ['c1'] },
+  ])
 })

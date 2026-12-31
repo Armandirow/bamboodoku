@@ -1,18 +1,39 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
-  import Days from './lib/Days.svelte'
-  import Errors from './lib/Errors.svelte'
-  import { stateLine } from './lib/format'
-  import { next, type View } from './lib/poll'
-  import Queue from './lib/Queue.svelte'
-  import Series from './lib/Series.svelte'
+  import { onMount, tick } from 'svelte'
+  import Activity from './lib/Activity.svelte'
+  import { plural } from './lib/chapters'
+  import { refusal, size } from './lib/format'
+  import Now from './lib/Now.svelte'
+  import { live as full, next, type View } from './lib/poll'
+  import { route, type Tab } from './lib/route'
+  import SeriesDetail from './lib/SeriesDetail.svelte'
+  import SeriesList from './lib/SeriesList.svelte'
   import Settings from './lib/Settings.svelte'
-  import Tiles from './lib/Tiles.svelte'
   import type { Settings as Values, Status } from './lib/types'
 
-  let view = $state.raw<View>({ status: null, offline: false })
-  // Kept once received: the form must survive replies that carry no settings.
+  const TABS: [Tab, string][] = [
+    ['series', 'Séries'],
+    ['activite', 'Activité'],
+    ['reglages', 'Réglages'],
+  ]
+
+  const TROUBLE = {
+    offline: 'Connexion perdue.',
+    suwayomi: 'Suwayomi ne répond pas.',
+    starting: 'Le service redémarre.',
+  }
+
+  let view = $state.raw<View>({ status: null, trouble: '' })
+  // Kept through replies that carry none. The open form has its own copy.
   let settings = $state.raw<Values | null>(null)
+  let place = $state.raw(route(location.hash))
+  let notice = $state('')
+  let asked = 0
+  let listScroll = 0
+
+  const live = $derived(full(view.status))
+  // Wide screens always show a series; phones only the one that was opened.
+  const shown = $derived(live?.series.find((s) => s.id === place.id) ?? live?.series[0] ?? null)
 
   async function read(): Promise<Status | null> {
     try {
@@ -23,72 +44,88 @@
     }
   }
 
+  async function refresh() {
+    const turn = ++asked
+    const reply = await read()
+    if (turn !== asked) return // a later read already answered for this one
+    view = next(view, reply)
+    settings = full(reply)?.settings ?? settings
+  }
+
+  /** Send a change; says what went wrong, and shows the result at once. */
+  async function change(path: string, body: unknown): Promise<boolean> {
+    let status: number | null = null
+    try {
+      const reply = await fetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(15000),
+      })
+      status = reply.status
+    } catch {
+      // no answer: `status` stays null
+    }
+    notice = refusal(status)
+    await refresh()
+    return status === 200
+  }
+
+  async function move() {
+    const before = place
+    if (before.id === null && before.tab === 'series') listScroll = scrollY
+    place = route(location.hash)
+    notice = ''
+    await tick()
+    scrollTo(0, place.id === null && place.tab === 'series' ? listScroll : 0)
+  }
+
   onMount(() => {
     let timer: number | undefined
-    async function refresh() {
-      const reply = await read()
-      view = next(view, reply)
-      if (reply?.ready && reply.suwayomi) settings ??= reply.settings
-      timer = window.setTimeout(refresh, 3000)
+    async function loop() {
+      await refresh()
+      timer = window.setTimeout(loop, 3000)
     }
-    refresh()
+    loop()
     return () => window.clearTimeout(timer)
   })
 </script>
 
-<h1>Téléchargements</h1>
-{#if settings}<Settings {settings} />{/if}
-{#if view.offline}<p id="offline">Connexion perdue.</p>{/if}
+<svelte:window onhashchange={move} />
 
-{#if view.status === null}
-  <!-- first read not answered yet -->
-{:else if !view.status.ready}
-  <p>Démarrage en cours.</p>
-{:else if !view.status.suwayomi}
-  <p>Suwayomi ne répond pas.</p>
-{:else}
-  {const live = $derived(view.status)}
-  {const line = $derived(stateLine(live.state, live.now))}
-  <div><span class="pill"><i style="background:var(--{line.colour})"></i>{line.text}</span></div>
-  <Tiles totals={live.totals} />
-  <section>
-    <h2>En cours</h2>
-    {#if live.current.length}
-      <Queue items={live.current} big />
-    {:else}
-      <p class="soft">Rien pour le moment.</p>
-    {/if}
-  </section>
-  {#if live.forced.length}
-    <section>
-      <h2>Forcés ({live.forced.length})</h2>
-      <Queue items={live.forced} />
-    </section>
-  {/if}
-  <section>
-    <h2>Ensuite</h2>
-    <div class="covers">
-      {#each live.upcoming as item (item.manga)}
-        <div>
-          <img src="/api/cover/{item.manga}" alt="" /><br />
-          <b>{item.title}</b><br />
-          <span class="soft">{item.chapter}{#if item.more}<br />puis {item.more} autres{/if}</span>
-        </div>
-      {/each}
+<header>
+  <nav aria-label="Pages">
+    {#each TABS as [tab, name] (tab)}
+      <a href="#{tab}" aria-current={place.tab === tab ? 'page' : undefined}>
+        {name}{#if tab === 'activite' && live?.totals.today_failed}<small class="bad">{plural(live.totals.today_failed, 'échec')}</small>{/if}
+      </a>
+    {/each}
+    {#if live}<span class="free">{size(live.totals.free)} libres</span>{/if}
+  </nav>
+  {#if live}<Now {live} />{/if}
+  {#if view.trouble}<p class="notice" role="alert">{TROUBLE[view.trouble]} La page montre le dernier état connu.</p>{/if}
+  {#if notice}<p class="notice" role="alert">{notice} <button type="button" onclick={() => (notice = '')}>Fermer</button></p>{/if}
+</header>
+
+{#if place.tab === 'reglages' && settings}
+  <main class="page"><Settings {settings} totals={live?.totals ?? null} {change} /></main>
+{:else if live && place.tab === 'activite'}
+  <main class="page"><Activity {live} /></main>
+{:else if live}
+  <main class={['split', { opened: place.id !== null && shown?.id === place.id }]}>
+    <div class="list"><SeriesList series={live.series} shown={shown?.id ?? null} {change} /></div>
+    <div class="detail">
+      {#if shown}{#key shown.id}<div class="inner"><SeriesDetail s={shown} now={live.now} {change} /></div>{/key}{/if}
     </div>
-    {#if !live.upcoming.length}<p class="soft">Rien de prévu pour le moment.</p>{/if}
-  </section>
-  <section>
-    <h2>Séries</h2>
-    <Series series={live.series} now={live.now} />
-  </section>
-  <section>
-    <h2>7 derniers jours</h2>
-    <Days days={live.days} />
-  </section>
-  <section>
-    <h2>Dernières erreurs</h2>
-    <Errors errors={live.errors} />
-  </section>
-  <p><small>Plan mis à jour il y a {Math.floor(live.now - live.updated)} s</small></p>
+  </main>
+{:else if view.status}
+  <main class="page">
+    {#if view.status.ready}
+      <h2>Suwayomi ne répond pas</h2>
+      <p class="soft">Les séries reviendront ici dès qu'il aura redémarré.</p>
+    {:else}
+      <h2>Démarrage en cours</h2>
+      <p class="soft">Le premier relevé prend jusqu'à une minute.</p>
+    {/if}
+  </main>
 {/if}

@@ -30,9 +30,9 @@ export type Series = {
   held_until: number | null
   cause: { chapter: string; reason: string } | null
   days_left: number | null
-  enabled: boolean
-}
+} & Rule
 
+/** `from` and `to` are chapter numbers; both null means every chapter. */
 export type Rule = { enabled: boolean; from: number | null; to: number | null; new: boolean }
 
 export type Chapter = {
