@@ -37,7 +37,7 @@ def value(text, key):
 
 
 def main():
-    admin = value(read("compose.yaml"), "AUTH_USERNAME:")
+    admin = value(read(".env"), "AUTH_USERNAME=")
     token = gql(LOGIN, {"u": admin, "p": value(read(".env"), "AUTH_PASSWORD=")})["login"]["accessToken"]
 
     user = input("New account login: ").strip()

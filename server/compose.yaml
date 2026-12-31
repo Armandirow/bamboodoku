@@ -6,7 +6,7 @@ services:
     environment:
       TZ: Europe/Paris
       AUTH_MODE: ui_login
-      AUTH_USERNAME: armandirow
+      AUTH_USERNAME: ${AUTH_USERNAME:?set it in .env}
       AUTH_PASSWORD: ${AUTH_PASSWORD}
       DOWNLOAD_AS_CBZ: "true"
       WEB_UI_CHANNEL: preview
@@ -28,7 +28,7 @@ services:
     environment:
       TZ: Europe/Paris
       SUWAYOMI_URL: http://suwayomi:4567/api/graphql
-      AUTH_USERNAME: armandirow
+      AUTH_USERNAME: ${AUTH_USERNAME:?set it in .env}
       AUTH_PASSWORD: ${AUTH_PASSWORD}
     volumes:
       - ./feeder:/app:ro

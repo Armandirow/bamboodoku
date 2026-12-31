@@ -12,7 +12,7 @@ http://192.168.1.201:4568, main account login.
 
 Kept on the VM in `~/stacks/suwayomi/`, never in Git (`chmod 600`):
 
-- `.env`: `AUTH_PASSWORD` (main account)
+- `.env`: `AUTH_USERNAME` and `AUTH_PASSWORD` (main account), see `.env.example`
 - `downloader.env`: `DOWNLOADER_PASSWORD`
 - `feeder.env`, optional: `FEEDER_ACCOUNTS=name:password,name2:password2`
   (no commas in passwords), then `docker compose up -d`
