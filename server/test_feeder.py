@@ -9,8 +9,8 @@ import urllib.request
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "feeder"))
 
+import api as api_module
 import feeder
-import page as status_page
 
 FREE = 100 * 10**9
 
@@ -282,15 +282,14 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(api.enqueued, [10, 10])
 
 
-class PageTests(unittest.TestCase):
-    def page(self, queue):
+class StatusTests(unittest.TestCase):
+    def view(self):
         api = FakeApi({1: [10, 11]})
         state = feeder.new_state()
         seen = []
         feeder.step(state, api, 1000, FREE, publish=seen.extend)
         seen[0]["title"] = "<b>Devil</b>"
-        view = feeder.snapshot(state, seen, 1000, FREE, 2 * 10**9, 500 * 10**9)
-        return status_page.render_live(view, queue, 1005)
+        return feeder.snapshot(state, seen, 1000, FREE, 2 * 10**9, 500 * 10**9)
 
     def item(self, chapter, progress):
         return {
@@ -300,21 +299,29 @@ class PageTests(unittest.TestCase):
             "chapter": {"id": chapter, "name": f"Chapter {chapter}"},
         }
 
-    def test_shows_progress_forced_and_next_with_titles_escaped(self):
-        page = self.page({10: self.item(10, 0.62), 99: self.item(99, 0)})
-        now, forced = page.split("<h2>Forcés")
-        self.assertIn("62 %", now)
-        self.assertIn("Chapter 99", forced)
-        self.assertIn("forcés en premier", page)
-        self.assertIn("src=/cover/7", forced)
-        self.assertIn("&lt;b&gt;Devil", page)
-        self.assertNotIn("<b>Devil", page)
+    def test_gives_progress_forced_and_next(self):
+        queue = {10: self.item(10, 0.62), 99: self.item(99, 0)}
+        reply = api_module.status(self.view(), queue, feeder.with_defaults({}), 1005)
+        self.assertEqual(reply["state"]["code"], "forced")
+        self.assertEqual(reply["current"][0]["progress"], 0.62)
+        self.assertEqual(reply["forced"][0]["chapter"], "Chapter 99")
+        self.assertEqual(reply["forced"][0]["manga"], 7)
+        self.assertEqual(reply["upcoming"][0]["chapter"], "11")
+        self.assertEqual(reply["totals"]["used"], 2 * 10**9)
+        self.assertEqual(reply["series"][0]["title"], "<b>Devil</b>")
+        self.assertEqual(reply["settings"]["daily_cap"], {"value": 300, "min": 1, "max": 100_000})
 
     def test_says_when_suwayomi_is_down(self):
-        self.assertIn("ne répond pas", self.page(None))
+        reply = api_module.status(self.view(), None, feeder.with_defaults({}), 1005)
+        self.assertEqual(reply, {"ready": True, "suwayomi": False})
 
-    def test_shows_the_space_taken_by_downloads(self):
-        self.assertIn("2,0 Go", self.page({}))
+    def test_empty_library(self):
+        state = feeder.new_state()
+        view = feeder.snapshot(state, [], 1000, FREE)
+        reply = api_module.status(view, {}, feeder.with_defaults({}), 1000)
+        self.assertEqual(reply["state"], {"code": "done", "at": None})
+        self.assertEqual(reply["series"], [])
+        self.assertEqual(len(reply["days"]), 7)
 
     def test_needs_the_password_and_saves_valid_settings(self):
         folder = tempfile.TemporaryDirectory()
@@ -323,38 +330,40 @@ class PageTests(unittest.TestCase):
         api = FakeApi({})
         api.cover = lambda manga: ("image/png", b"png%d" % manga)
         changed = threading.Event()
-        server = status_page.serve({}, api, "me", "secret", path, changed, port=0)
+        server = api_module.serve({}, api, "me", "secret", path, changed, port=0)
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         url = f"http://127.0.0.1:{server.server_port}/"
         auth = {"Authorization": "Basic " + base64.b64encode(b"me:secret").decode()}
         as_json = auth | {"Content-Type": "application/json"}
 
-        def fetch(page, headers=auth, data=None):
-            request = urllib.request.Request(url + page, data, headers)
+        def fetch(route, headers=auth, data=None):
+            request = urllib.request.Request(url + route, data, headers)
             with urllib.request.urlopen(request) as reply:
-                return reply.read().decode()
+                return reply.status, reply.read().decode()
 
         def refused(code, *args):
             with self.assertRaises(urllib.error.HTTPError) as error:
                 fetch(*args)
             self.assertEqual(error.exception.code, code)
+            return error.exception
 
-        refused(401, "", {})
-        self.assertIn("Démarrage", fetch("live"))
-        self.assertIn("name=daily_cap value=300", fetch(""))
-        self.assertEqual(fetch("cover/3"), "png3")
+        for route in ("api/status", "api/auth", "api/cover/3", "nothing"):
+            self.assertIn("Basic", refused(401, route, {}).headers["WWW-Authenticate"])
+        self.assertEqual(json.loads(fetch("api/status")[1]), {"ready": False})
+        self.assertEqual(fetch("api/auth")[0], 204)
+        refused(404, "")
+        self.assertEqual(fetch("api/cover/3")[1], "png3")
 
         values = feeder.with_defaults({"daily_cap": 5000})
         body = json.dumps(values).encode()
-        refused(401, "settings", {"Content-Type": "application/json"}, body)
-        refused(415, "settings", auth, body)
-        refused(400, "settings", as_json, json.dumps(values | {"delay": 0}).encode())
+        refused(401, "api/settings", {"Content-Type": "application/json"}, body)
+        refused(415, "api/settings", auth, body)
+        refused(400, "api/settings", as_json, json.dumps(values | {"delay": 0}).encode())
         self.assertFalse(changed.is_set())
-        fetch("settings", as_json, body)
+        fetch("api/settings", as_json, body)
         self.assertTrue(changed.is_set())
         self.assertEqual(feeder.read_settings(path), values)
-
 
 class SettingsTests(unittest.TestCase):
     def test_new_limits_apply_at_once_but_keep_a_failure_pause(self):
@@ -395,10 +404,10 @@ class HistoryTests(unittest.TestCase):
         view = feeder.snapshot(state, seen, 1230, FREE)
         self.assertEqual((view["total_ok"], view["total_failed"]), (1, 1))
         self.assertEqual(view["days"][-1][1:], (1, 1))
-        page = status_page.render_live(view, {}, 1230)
-        self.assertIn("&lt;boom&gt;", page)
-        self.assertIn("src=/cover/2", page)
-
+        reply = api_module.status(view, {}, feeder.with_defaults({}), 1230)
+        self.assertEqual(reply["days"][-1]["ok"], 1)
+        self.assertEqual(reply["errors"][0]["reason"], "<boom>")
+        self.assertEqual(reply["errors"][0]["manga"], 2)
 
 class HoldTests(unittest.TestCase):
     def test_a_held_series_says_when_it_resumes_and_why(self):
@@ -410,13 +419,11 @@ class HoldTests(unittest.TestCase):
         feeder.step(state, api, 1030, FREE)
         feeder.step(state, api, 1100, FREE, publish=seen.extend)
         view = feeder.snapshot(state, seen, 1100, FREE)
-        page = status_page.render_live(view, {}, 1100)
-        self.assertIn("En pause après un échec, reprise", page)
-        self.assertIn("prochain téléchargement", page)
-        self.assertIn("(dans 9 min)", page)
-        self.assertIn("no CDN", page)
-        self.assertNotIn("Tout est téléchargé", page)
-
+        reply = api_module.status(view, {}, feeder.with_defaults({}), 1100)
+        self.assertEqual(reply["state"], {"code": "retry", "at": 1630})
+        self.assertEqual(reply["series"][0]["held_until"], 1630)
+        self.assertEqual(reply["series"][0]["cause"]["reason"], "no CDN")
+        self.assertIsNone(reply["series"][0]["days_left"])
 
 class AccountTests(unittest.TestCase):
     def test_extra_accounts(self):

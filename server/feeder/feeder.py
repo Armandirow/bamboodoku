@@ -3,7 +3,7 @@
 Planned downloads belong to a dedicated "downloader" account; readers get the
 files without downloading them again. At most one planned chapter is queued at
 a time, and nothing is added while the queue holds anything else, so downloads
-a reader forces go next. A view-only page shows what is going on.
+a reader forces go next. A small JSON API says what is going on.
 """
 
 import json
@@ -389,7 +389,7 @@ def step(state, api, now, free, save=lambda: None, publish=lambda series: None):
 
 
 def snapshot(state, series, now, free, used=0, size=0):
-    """What the page needs, copied so the web thread never reads live state."""
+    """What the API reports, copied so the HTTP thread never reads live state."""
     return {
         "updated": now,
         "series": [s | {"id": int(s["key"])} for s in series],
@@ -579,7 +579,7 @@ def save_state(path, state):
 
 
 def main():
-    from page import serve  # page reads the limits from this module
+    from api import serve  # api reads the limits from this module
 
     env = os.environ
     readers = read_accounts(env)
@@ -589,7 +589,7 @@ def main():
     api = make_api()
     board = {}
     settings_path = "/state/settings.json"
-    changed = threading.Event()  # set by the page when settings are saved
+    changed = threading.Event()  # set when the page saves settings
     serve(
         board,
         make_api(),
