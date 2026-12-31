@@ -1,9 +1,13 @@
 import base64
 import json
+import os
+import sys
 import tempfile
 import threading
 import unittest
 import urllib.request
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "feeder"))
 
 import feeder
 import page as status_page

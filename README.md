@@ -8,6 +8,12 @@ A free and open source manga reading application for iOS, iPadOS, and macOS.
 	<img src="https://raw.githubusercontent.com/Aidoku/Website/refs/heads/main/static/images/reader-noframe.png" width="25%" alt="Reader">
 </p>
 
+## Repository layout
+
+- `server/`: the homelab download feeder, data only (see its README)
+- `apps/web`: the download status page (Svelte)
+- `apps/mobile-ios`: the iOS, iPadOS and macOS app
+
 ## Features
 
 - No ads

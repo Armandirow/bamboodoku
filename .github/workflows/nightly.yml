@@ -5,6 +5,9 @@ on: [push, workflow_dispatch]
 jobs:
   build:
     runs-on: xcode-27
+    defaults:
+      run:
+        working-directory: apps/mobile-ios
     steps:
       - uses: actions/checkout@v7
       # "xcode-27" image comes with necessary software preinstalled
@@ -30,5 +33,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Aidoku-iOS_nightly-${{ steps.commitinfo.outputs.sha_short }}.ipa
-          path: Aidoku-iOS_nightly-${{ steps.commitinfo.outputs.sha_short }}.ipa
+          path: apps/mobile-ios/Aidoku-iOS_nightly-${{ steps.commitinfo.outputs.sha_short }}.ipa
           if-no-files-found: error
