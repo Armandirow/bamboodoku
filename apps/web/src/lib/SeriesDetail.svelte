@@ -183,7 +183,7 @@
         (environ {plural(Math.max(1, Math.round(s.days_left)), 'jour')}){/if}
     </p>
     <p class="soft">Source : {s.source}</p>
-    {#if s.held_until !== null && s.remaining}
+    {#if s.held_until !== null && (s.remaining || !s.total)}
       <p class="warn">
         En pause, reprise {moment(s.held_until, now)}.{#if s.cause}<br />{s.cause.chapter} : {s.cause.reason}{/if}
       </p>

@@ -33,6 +33,7 @@ class FakeApi:
         self.fetches = 0
         self.deleted = []
         self.auto_off = []
+        self.readers = ["me"]
 
     def users(self):
         return ["me"]
@@ -852,6 +853,22 @@ class SeriesRouteTests(unittest.TestCase):
         )
         self.assertTrue(self.changed.is_set())
 
+    def test_a_switch_keeps_what_counts_as_new(self):
+        self.view["series"][0]["boundary"] = 2  # chapter 3 came out and is still waiting
+        wanted = lambda: [c["wanted"] for c in self.fetch("1")[1]["chapters"]]
+        self.fetch("1", {"new": False})
+        self.assertEqual(wanted(), [True, True, False])
+        self.fetch("1", {"enabled": False, "new": True})  # from now on: 3 was already out
+        self.assertEqual(wanted(), [False, False, False])
+
+    def test_turning_the_series_off_keeps_a_new_chapter_coming(self):
+        self.view["series"][0]["boundary"] = 2
+        self.fetch("1", {"enabled": False})
+        self.assertEqual([c["wanted"] for c in self.fetch("1")[1]["chapters"]], [False, False, True])
+        self.fetch("1", {"new": False})
+        self.fetch("1", {"enabled": True})  # every chapter there is, but none to come
+        self.assertEqual([c["wanted"] for c in self.fetch("1")[1]["chapters"]], [True, True, True])
+
     def test_a_change_leaves_the_other_settings_as_saved(self):
         self.save(2, 3)
         self.assertEqual(self.fetch("1", {"enabled": False})[0], 200)
@@ -1056,6 +1073,51 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(self.state["files"], [20])
         self.assertEqual(self.api.enqueued, [20, 10, 21])
         self.assertEqual(lane(self.state, "new")["sent"], [])  # a later source starts clean
+
+    def old_state(self, **more):
+        return feeder.new_state() | feeder.take_over(
+            {"interval": 90, "not_before": 4600, "fails": 3, "clean_since": 0, "sent": [990], "turn": ""} | more
+        )
+
+    def test_a_source_seen_late_still_gets_the_previous_pause(self):
+        self.api.readers = ["me", "you"]  # "you" cannot log in on the first tick
+        self.state = self.old_state()
+        hidden = self.api.series.pop(100)
+        self.step(1000)
+        self.api.series[100] = hidden
+        self.step(1030)
+        self.assertEqual(self.api.enqueued, [])
+        self.assertEqual(lane(self.state, "b")["fails"], 3)
+        self.step(4600 + 2 * feeder.DAY)  # an account that never comes back does not matter for ever
+        self.assertEqual(self.state["start"], {})
+
+    def test_a_chapter_taken_over_finds_its_source_in_the_queue(self):
+        pending = {"user": "downloader", "series": "0000000100", "chapter": 20, "since": 990, "seen": True}
+        self.state = self.old_state(fails=0, not_before=0, pending=pending)
+        self.api.enqueue("downloader", 20)
+        self.api.items[20] |= {"state": "ERROR", "tries": 3}
+        del self.api.series[100]  # left the library
+        self.step(1000)
+        self.assertEqual(lane(self.state, "b")["fails"], 1)
+
+    def test_the_previous_pause_also_holds_chapter_lists(self):
+        self.api.series = {1: []}
+        self.state = self.old_state()
+        self.step(1000)
+        self.assertEqual(self.api.fetches, 0)
+
+    def test_a_source_that_times_out_does_not_starve_the_next(self):
+        enqueue = self.api.enqueue
+
+        def slow(user, chapter):
+            if chapter < 20:
+                raise OSError("timed out")
+            enqueue(user, chapter)
+
+        self.api.enqueue = slow
+        self.step(1000)
+        self.assertEqual(self.api.enqueued, [20])
+        self.assertEqual(lane(self.state, "a")["pending"]["chapter"], 10)  # it may have arrived
 
     def test_changing_one_source_leaves_the_pace_of_the_other(self):
         self.step(1000)

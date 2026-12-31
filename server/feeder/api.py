@@ -207,8 +207,16 @@ def new_rule(entry, old, values):
     if not isinstance(values, dict) or not now.keys() & values.keys():
         raise ValueError("rule")
     clean = check_rule(now | values)
+    # What exists now stops being "new" when the choice is about what exists. The
+    # switches alone must neither drop a new chapter on its way nor let it through.
     numbers = [c["number"] for c in entry["chapters_list"]]
-    clean["boundary"] = max(numbers, default=old["boundary"])
+    clean["boundary"] = old["boundary"]
+    if (
+        (clean["from"], clean["to"]) != (old["from"], old["to"])
+        or (clean["new"] and not old["new"])
+        or (clean["enabled"] and not old["enabled"] and not clean["new"])
+    ):
+        clean["boundary"] = max(numbers, default=old["boundary"])
     # a removed chapter that the new range takes back is wanted again
     back = {c["id"] for c in entry["chapters_list"] if locked(clean, c["number"])}
     clean["removed"] = [i for i in old["removed"] if i not in back]

@@ -274,9 +274,16 @@ def source_of(manga):
     return str(manga.get("source") or "")
 
 
+def item_source(item):
+    """The source of a download in Suwayomi's queue."""
+    return str((item.get("manga") or {}).get("sourceId") or "")
+
+
 def gather(state, api, now):
     """Every reader's library, fetching at most one missing chapter list per source."""
     libraries = {}
+    start = state["start"]
+    paused = bool(start.get("fails")) and now < start["not_before"]
     fetched = {
         source
         for source, lane in state["lanes"].items()
@@ -288,6 +295,7 @@ def gather(state, api, now):
             key = f"{manga['id']:010}"
             if (
                 manga["chapters"]
+                or paused
                 or source_of(manga) in fetched
                 or manga.get("source") == LOCAL_SOURCE
                 or state["hold"].get(key, 0) > now
@@ -507,7 +515,7 @@ def upcoming(series, turn, count):
     return result[:count]
 
 
-def adopt(state, series):
+def adopt(state, api, series, everyone, now):
     """Hand what the previous version was doing over to the lanes."""
     if not series:  # no account could log in: wait for a real look
         return
@@ -515,9 +523,14 @@ def adopt(state, series):
         lane_of(state, s["source"])
     if state["adopt"]:
         key = state["adopt"]["series"]
-        source = next((s["source"] for s in series if s["key"] == key), "")
+        source = next((s["source"] for s in series if s["key"] == key), None)
+        if source is None:  # left the library, but the queue still knows
+            source = item_source(api.queue()[0].get(state["adopt"]["chapter"], {}))
         lane_of(state, source)["pending"] = state["adopt"]
-    state["adopt"], state["start"] = None, {}
+        state["adopt"] = None
+    # an account that could not log in may still bring a source we have not seen
+    if everyone or now > state["start"].get("not_before", 0) + DAY:
+        state["start"] = {}
 
 
 def step(
@@ -528,7 +541,8 @@ def step(
     rules = rules or {}
     libraries = gather(state, api, now)
     if state["adopt"] or state["start"]:
-        adopt(state, plan(state, libraries, rules, now))
+        everyone = len(libraries) == len(api.readers)
+        adopt(state, api, plan(state, libraries, rules, now), everyone, now)
     deleted = remove(state, api, libraries, rules)
     if deleted:
         print(deleted, flush=True)
@@ -553,7 +567,7 @@ def step(
             if busy:
                 waiting.add(source)
     waiting |= {
-        str((item.get("manga") or {}).get("sourceId") or "")
+        item_source(item)
         for item in queue.values()
         if item["state"] != "ERROR"
     }
@@ -599,6 +613,8 @@ def start_next(state, lane, api, series, now, free, save):
         api.enqueue(api.downloader, chapter["id"])
     except RuntimeError as error:
         return fail(state, lane, now, str(error))
+    except OSError as error:  # it may have arrived: the next tick looks
+        return f"no answer for chapter {chapter['id']}: {error}"
     return f"queued chapter {chapter['id']} of {entry['title']}"
 
 
