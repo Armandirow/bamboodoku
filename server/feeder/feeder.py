@@ -714,17 +714,18 @@ def main():
     api = make_api()
     board = {}
     settings_path = "/state/settings.json"
-    changed = threading.Event()  # set when the page saves settings
+    series_path = "/state/series.json"
+    changed = threading.Event()  # set when the page saves something
     serve(
         board,
         make_api(),
         env["AUTH_USERNAME"],
         env["AUTH_PASSWORD"],
         settings_path,
+        series_path,
         changed,
     )
     path = "/state/state.json"
-    series_path = "/state/series.json"
     stopped = set()  # accounts whose Suwayomi auto-download is off
     state = load_state(path, time.time())
     save_state(path, state)  # fail at startup if pacing cannot be remembered

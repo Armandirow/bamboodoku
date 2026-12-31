@@ -10,6 +10,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from feeder import DAY, SETTINGS, check_settings, read_settings
+from rules import check_rule, locked, read_rules, rule_for, write_rules
 
 
 def state_of(view, forced):
@@ -75,6 +76,7 @@ def series_rows(view):
         rows.append(
             {name: s[name] for name in ("id", "title", "downloaded", "total", "remaining")}
             | {"held_until": held_until, "cause": cause, "days_left": days_left}
+            | {"enabled": s["rule"]["enabled"]}
         )
     return rows
 
@@ -132,7 +134,50 @@ def status(view, queue, settings, now):
     }
 
 
-def serve(board, api, user, password, settings_path, changed, port=8000):
+def detail(entry, rule):
+    """What the page shows when a series is opened."""
+    removed = set(rule["removed"])
+    return {
+        "rule": {name: rule[name] for name in ("enabled", "from", "to", "new")},
+        "chapters": [
+            {
+                "id": c["id"],
+                "number": c["number"],
+                "name": str(c["name"]),
+                "downloaded": c["downloaded"] and c["id"] not in removed,
+                "locked": locked(rule, c["number"]),
+                "removed": c["id"] in removed,
+            }
+            for c in entry["chapters_list"]
+        ],
+    }
+
+
+def new_rule(entry, old, values):
+    """The rule to keep after the page saved `values`."""
+    clean = check_rule(values)
+    numbers = [c["number"] for c in entry["chapters_list"]]
+    clean["boundary"] = max(numbers, default=old["boundary"])
+    # a removed chapter that the new range takes back is wanted again
+    back = {c["id"] for c in entry["chapters_list"] if locked(clean, c["number"])}
+    clean["removed"] = [i for i in old["removed"] if i not in back]
+    return clean
+
+
+def with_removed(entry, old, values):
+    """The rule with more chapters removed; LookupError if one is locked."""
+    ids = values.get("chapters") if isinstance(values, dict) else None
+    numbers = {c["id"]: c["number"] for c in entry["chapters_list"]}
+    if not ids or type(ids) is not list:
+        raise ValueError("chapters")
+    if any(type(i) is not int or i not in numbers for i in ids):
+        raise ValueError("chapters")
+    if any(locked(old, numbers[i]) for i in ids):
+        raise LookupError("locked")
+    return old | {"removed": sorted({*old["removed"], *ids})}
+
+
+def serve(board, api, user, password, settings_path, series_path, changed, port=8000):
     expected = b"Basic " + base64.b64encode(f"{user}:{password}".encode())
     lock = threading.Lock()  # the Api token cache is not shared between requests
     saving = threading.Lock()  # not `lock`: Suwayomi can hold that one for minutes
@@ -155,24 +200,66 @@ def serve(board, api, user, password, settings_path, changed, port=8000):
         def do_POST(self):
             if not self.allowed():
                 return
-            if self.path != "/api/settings":
+            series = re.fullmatch(r"/api/series/(\d{1,9})(/delete)?", self.path)
+            if self.path != "/api/settings" and not series:
                 return self.fail(404)
             # another site cannot send this type without a preflight we never answer
             if self.headers.get("Content-Type") != "application/json":
                 return self.fail(415)
             try:
                 length = int(self.headers.get("Content-Length", 0))
-                if not 0 < length <= 1000:
+                if not 0 < length <= (100_000 if series else 1000):
                     raise ValueError("length")
-                values = check_settings(json.loads(self.rfile.read(length)))
+                values = json.loads(self.rfile.read(length))
+                if not series:
+                    values = check_settings(values)
             except ValueError:
                 return self.fail(400)
+            if series:
+                return self.save_series(int(series[1]), bool(series[2]), values)
             with saving:
                 with open(settings_path + ".tmp", "w") as file:
                     json.dump(values, file)
                 os.replace(settings_path + ".tmp", settings_path)
             changed.set()
             self.reply("application/json", b"{}", "no-store")
+
+        def entry(self, manga_id):
+            view = board.get("view") or {"series": []}
+            return next((s for s in view["series"] if s["id"] == manga_id), None)
+
+        def save_series(self, manga_id, deleting, values):
+            entry = self.entry(manga_id)
+            if not entry:
+                return self.fail(404)
+            key = entry["key"]
+            with saving:
+                try:
+                    rules = read_rules(series_path)
+                except ValueError:
+                    return self.fail(500)
+                old = rule_for(rules, key, entry["boundary"])
+                try:
+                    change = with_removed if deleting else new_rule
+                    rules[key] = change(entry, old, values)
+                except ValueError:
+                    return self.fail(400)
+                except LookupError:
+                    return self.fail(409)
+                write_rules(series_path, rules)
+            changed.set()
+            self.reply("application/json", b"{}", "no-store")
+
+        def send_series(self, manga_id):
+            entry = self.entry(manga_id)
+            if not entry:
+                return self.fail(404)
+            try:
+                rules = read_rules(series_path)
+            except ValueError:
+                return self.fail(500)
+            body = detail(entry, rule_for(rules, entry["key"], entry["boundary"]))
+            self.reply("application/json", json.dumps(body).encode(), "no-store")
 
         def do_GET(self):
             if not self.allowed():
@@ -184,6 +271,9 @@ def serve(board, api, user, password, settings_path, changed, port=8000):
             match = re.fullmatch(r"/api/cover/(\d{1,9})", self.path)
             if match:
                 return self.send_cover(int(match[1]))
+            match = re.fullmatch(r"/api/series/(\d{1,9})", self.path)
+            if match:
+                return self.send_series(int(match[1]))
             self.fail(404)
 
         def send_status(self):

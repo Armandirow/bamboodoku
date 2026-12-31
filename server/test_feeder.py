@@ -350,7 +350,9 @@ class StatusTests(unittest.TestCase):
         api = FakeApi({})
         api.cover = lambda manga: ("image/png", b"png%d" % manga)
         changed = threading.Event()
-        server = api_module.serve({}, api, "me", "secret", path, changed, port=0)
+        server = api_module.serve(
+            {}, api, "me", "secret", path, folder.name + "/series.json", changed, port=0
+        )
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         url = f"http://127.0.0.1:{server.server_port}/"
@@ -416,7 +418,8 @@ class SettingsTests(unittest.TestCase):
         api.queue = queue
         view = feeder.snapshot(feeder.new_state(), [], 1000, FREE)
         server = api_module.serve(
-            {"view": view}, api, "me", "secret", folder.name + "/settings.json", threading.Event(), port=0
+            {"view": view}, api, "me", "secret", folder.name + "/settings.json",
+            folder.name + "/series.json", threading.Event(), port=0,
         )
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -735,6 +738,121 @@ class ControlTests(unittest.TestCase):
         self.api.stop_auto_download = stop
         feeder.stop_auto_downloads(self.api, stopped)
         self.assertEqual(self.api.auto_off, ["me", "downloader", "you"])
+
+
+class SeriesRouteTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = folder.name + "/series.json"
+        fake = FakeApi({1: [10, 11, 12]})
+        fake.done = {10, 11}
+        state = feeder.new_state()
+        seen = []
+        feeder.step(state, fake, 1000, FREE, publish=seen.extend)
+        self.view = feeder.snapshot(state, seen, 1000, FREE)
+        self.changed = threading.Event()
+        server = api_module.serve(
+            {"view": self.view}, fake, "me", "secret",
+            folder.name + "/settings.json", self.path, self.changed, port=0,
+        )
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.url = f"http://127.0.0.1:{server.server_port}/api/series/"
+        self.auth = {"Authorization": "Basic " + base64.b64encode(b"me:secret").decode()}
+
+    def fetch(self, route, body=None, headers=None):
+        if headers is None:
+            headers = self.auth | {"Content-Type": "application/json"}
+        data = None if body is None else json.dumps(body).encode()
+        request = urllib.request.Request(self.url + route, data, headers)
+        try:
+            with urllib.request.urlopen(request) as reply:
+                return reply.status, json.loads(reply.read())
+        except urllib.error.HTTPError as error:
+            error.close()
+            return error.code, None
+
+    def save(self, low, high, enabled=True, new=True):
+        body = {"enabled": enabled, "from": low, "to": high, "new": new}
+        return self.fetch("1", body)[0]
+
+    def delete(self, *ids):
+        return self.fetch("1/delete", {"chapters": list(ids)})[0]
+
+    def saved(self):
+        return rules_module.read_rules(self.path)
+
+    def test_shows_the_rule_and_what_is_locked(self):
+        self.save(2, None)
+        code, reply = self.fetch("1")
+        self.assertEqual(code, 200)
+        self.assertEqual(reply["rule"], {"enabled": True, "from": 2, "to": None, "new": True})
+        self.assertEqual(
+            reply["chapters"][0],
+            {"id": 10, "number": 1, "name": "10", "downloaded": True, "locked": False, "removed": False},
+        )
+        self.assertEqual([c["locked"] for c in reply["chapters"]], [False, True, True])
+        self.assertEqual(self.fetch("9")[0], 404)
+
+    def test_saving_a_rule_keeps_it_and_moves_the_boundary(self):
+        self.view["series"][0]["boundary"] = 1
+        self.assertEqual(self.save(2, 3), 200)
+        self.assertEqual(
+            self.saved()[ONE],
+            {"enabled": True, "from": 2, "to": 3, "new": True, "boundary": 3, "removed": []},
+        )
+        self.assertTrue(self.changed.is_set())
+
+    def test_deleting_a_locked_chapter_is_refused(self):
+        self.save(2, None)
+        before = self.saved()
+        self.assertEqual(self.delete(10, 11), 409)
+        self.assertEqual(self.delete(99), 400)
+        self.assertEqual(self.delete(), 400)
+        self.assertEqual(self.saved(), before)
+
+    def test_deleting_outside_the_range_is_recorded(self):
+        self.save(2, None)
+        self.assertEqual(self.delete(10), 200)
+        self.assertEqual(self.saved()[ONE]["removed"], [10])
+        first = self.fetch("1")[1]["chapters"][0]
+        self.assertEqual((first["downloaded"], first["removed"]), (False, True))
+
+    def test_a_backwards_range_is_refused_and_the_old_rule_kept(self):
+        self.save(2, 3)
+        self.assertEqual(self.save(3, 2), 400)
+        self.assertEqual((self.saved()[ONE]["from"], self.saved()[ONE]["to"]), (2, 3))
+
+    def test_saving_a_wider_range_takes_removed_chapters_back(self):
+        self.save(3, None)
+        self.delete(10, 11)
+        self.save(2, None)
+        self.assertEqual(self.saved()[ONE]["removed"], [10])
+
+    def test_a_damaged_file_is_left_alone(self):
+        with open(self.path, "w") as file:
+            file.write("{")
+        self.assertEqual(self.save(2, 3), 500)
+        self.assertEqual(self.delete(10), 500)
+        self.assertEqual(self.fetch("1")[0], 500)
+        with open(self.path) as file:
+            self.assertEqual(file.read(), "{")
+
+    def test_the_new_routes_need_the_password_and_json(self):
+        for route, body in (("1", None), ("1", {}), ("1/delete", {})):
+            headers = {"Content-Type": "application/json"}
+            self.assertEqual(self.fetch(route, body, headers)[0], 401)
+        for route in ("1", "1/delete"):
+            self.assertEqual(self.fetch(route, {}, self.auth)[0], 415)
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_the_status_says_a_series_is_disabled(self):
+        reply = api_module.status(self.view, {}, feeder.with_defaults({}), 1000)
+        self.assertTrue(reply["series"][0]["enabled"])
+        self.view["series"][0]["rule"] = rule(enabled=False)
+        reply = api_module.status(self.view, {}, feeder.with_defaults({}), 1000)
+        self.assertFalse(reply["series"][0]["enabled"])
 
 
 if __name__ == "__main__":
