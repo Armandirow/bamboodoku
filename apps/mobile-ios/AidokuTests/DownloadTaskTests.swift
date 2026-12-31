@@ -77,6 +77,31 @@ private actor Meddler: DownloadTaskDelegate {
     }
 }
 
+/// Resumes the task while it is still reporting a series cancellation.
+private actor ResumingDelegate: DownloadTaskDelegate {
+    private var task: DownloadTask?
+    private(set) var cancelled: [String] = []
+
+    func watch(_ task: DownloadTask) { self.task = task }
+
+    func taskCancelled(task _: DownloadTask) async {}
+    func taskPaused(task _: DownloadTask) async {}
+    func taskFinished(task _: DownloadTask) async {}
+    func downloadProgressChanged(download _: Download) async {}
+    func downloadFinished(download _: Download) async {}
+    func downloadFailed(download _: Download) async {}
+    func downloadCooldownChanged(sourceKey _: String, until _: Date?) async {}
+
+    func downloadCancelled(download: Download) async {
+        cancelled.append("\(download.chapterIdentifier.mangaKey)/\(download.chapterIdentifier.chapterKey)")
+        if let task {
+            self.task = nil
+            await task.resume()
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+    }
+}
+
 /// The source doesn't exist, so the task drops a download as soon as it's allowed to start it.
 @Suite(.serialized) struct DownloadTaskTests {
     private static let source = "cooldown-test"
@@ -182,6 +207,47 @@ private actor Meddler: DownloadTaskDelegate {
         await wait(0.2)
         #expect(await log.cancelled.sorted() == ["kept/1", "manga/1", "manga/2", "other/1"])
         withExtendedLifetime(delegate) {}
+    }
+
+    @Test func lookingUpTheSourceSurvivesASeriesCancellation() async {
+        SlowPageProtocol.reset()
+        let source = "cancel-during-lookup"
+        let downloads = [("manga", "1"), ("manga", "2"), ("kept", "3")].map { manga, chapter in
+            Download.from(
+                manga: AidokuRunner.Manga(sourceKey: source, key: manga, title: manga),
+                chapter: .init(key: chapter)
+            )
+        }
+        let cache = await DownloadCache()
+        cache.directory(sourceKey: source).removeItem()
+        defer { cache.directory(sourceKey: source).removeItem() }
+        let task = DownloadTask(id: source, cache: cache, downloads: downloads) { key in
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            return await DownloadTask.pagedSource(key)
+        }
+        let delegate = ResumingDelegate()
+        await delegate.watch(task)
+        await task.setDelegate(delegate: delegate)
+
+        await task.cancel(manga: .init(sourceKey: source, mangaKey: "manga"))
+        await wait(0.8)
+
+        #expect(await delegate.cancelled == ["manga/1", "manga/2"])
+        #expect(SlowPageProtocol.requests(for: "/\(source)/3/1") == 1)
+        await task.pause()
+        withExtendedLifetime(delegate) {}
+    }
+
+    @Test(.timeLimit(.minutes(1))) func cancellingASeriesWithoutADelegateEnds() async {
+        let manga = AidokuRunner.Manga(sourceKey: Self.source, key: "manga", title: "Manga")
+        let download = Download.from(manga: manga, chapter: .init(key: "1"))
+        let task = DownloadTask(id: Self.source, cache: await DownloadCache(), downloads: [download])
+
+        await task.cancel(manga: .init(sourceKey: Self.source, mangaKey: "manga"))
+        await wait(0.2)
+
+        // answers only if the cancellation isn't still spinning on the actor
+        #expect(await task.running == false)
     }
 
     private func makeFetchingTask(_ source: String, chapters: [String]) async -> (DownloadTask, SpyDelegate, DownloadCache) {

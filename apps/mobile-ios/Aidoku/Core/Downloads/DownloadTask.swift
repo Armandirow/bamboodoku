@@ -132,7 +132,9 @@ actor DownloadTask: Identifiable {
             Task {
                 // the queue can change while the delegate is told, so no position survives an await
                 while let index = downloads.firstIndex(where: { $0.mangaIdentifier == manga && $0.status == .cancelled }) {
-                    await delegate?.downloadCancelled(download: downloads.remove(at: index))
+                    // removed on its own line: a nil delegate would skip the argument and spin here
+                    let download = downloads.remove(at: index)
+                    await delegate?.downloadCancelled(download: download)
                 }
                 cache.directory(for: manga)
                     .contentsIncludingHidden
@@ -198,11 +200,13 @@ extension DownloadTask {
         }
 
         // attempt to download first chapter in the queue
-        if
-            let download = downloads.first,
-            let source = await sourceProvider(download.chapterIdentifier.sourceKey)
-        {
-            guard run == self.run else { return }
+        guard let download = downloads.first else { return }
+        let source = await sourceProvider(download.chapterIdentifier.sourceKey)
+        guard run == self.run else { return }
+        // a series cancellation can take entries out while the source is looked up
+        guard downloads.first == download else { return await next() }
+
+        if let source {
 
             // if chapter already downloaded, skip
             let directory = cache.directory(for: download.chapterIdentifier)
@@ -226,7 +230,6 @@ extension DownloadTask {
             }
         } else {
             // source not found, skip this download
-            guard run == self.run else { return }
             // the queue has to hear about it, or it keeps an entry this task no longer has
             let skipped = downloads.removeFirst()
             await delegate?.downloadCancelled(download: skipped)
