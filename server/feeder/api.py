@@ -103,6 +103,7 @@ def status(view, queue, settings, now):
             "total_failed": view["total_failed"],
             "sent": view["sent"],
             "daily_cap": limits["daily_cap"],
+            # one chapter per tick at most, so very short delays do not go faster than 5 s
             "pace": int(min(limits["daily_cap"], DAY / max(view["interval"], 5))),
             "used": view["used"],
             "disk": view["size"],
@@ -134,6 +135,7 @@ def status(view, queue, settings, now):
 def serve(board, api, user, password, settings_path, changed, port=8000):
     expected = b"Basic " + base64.b64encode(f"{user}:{password}".encode())
     lock = threading.Lock()  # the Api token cache is not shared between requests
+    saving = threading.Lock()  # not `lock`: Suwayomi can hold that one for minutes
     covers = {}
 
     class Handler(BaseHTTPRequestHandler):
@@ -155,6 +157,7 @@ def serve(board, api, user, password, settings_path, changed, port=8000):
                 return
             if self.path != "/api/settings":
                 return self.fail(404)
+            # another site cannot send this type without a preflight we never answer
             if self.headers.get("Content-Type") != "application/json":
                 return self.fail(415)
             try:
@@ -164,7 +167,7 @@ def serve(board, api, user, password, settings_path, changed, port=8000):
                 values = check_settings(json.loads(self.rfile.read(length)))
             except ValueError:
                 return self.fail(400)
-            with lock:
+            with saving:
                 with open(settings_path + ".tmp", "w") as file:
                     json.dump(values, file)
                 os.replace(settings_path + ".tmp", settings_path)

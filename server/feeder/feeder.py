@@ -6,6 +6,7 @@ a time, and nothing is added while the queue holds anything else, so downloads
 a reader forces go next. A small JSON API says what is going on.
 """
 
+import datetime
 import json
 import os
 import shutil
@@ -104,6 +105,11 @@ def new_state():
 
 def day_of(now):
     return time.strftime("%Y-%m-%d", time.localtime(now))
+
+def last_days(now, count):
+    """Calendar dates, oldest first: a day is not always 24 hours long."""
+    today = datetime.date.fromtimestamp(now)
+    return [str(today - datetime.timedelta(days=i)) for i in range(count - 1, -1, -1)]
 
 
 def count(state, now, failed):
@@ -408,8 +414,7 @@ def snapshot(state, series, now, free, used=0, size=0):
         "size": size,
         "settings": with_defaults(state["settings"]),
         "days": [
-            (day, *state["days"].get(day, (0, 0)))
-            for day in (day_of(now - i * DAY) for i in range(6, -1, -1))
+            (day, *state["days"].get(day, (0, 0))) for day in last_days(now, 7)
         ],
         "errors": list(state["errors"]),
         "total_ok": state["total_ok"],

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte'
+  import { saved } from './format'
   import type { Settings } from './types'
 
   let { settings }: { settings: Settings } = $props()
@@ -25,9 +26,9 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(values),
       })
-      result = reply.ok ? '✓ Enregistré' : '✕ Valeur refusée'
+      result = saved(reply.status)
     } catch {
-      result = '✕ Pas enregistré'
+      result = saved(null)
     }
   }
 </script>

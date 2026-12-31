@@ -67,3 +67,9 @@ export function keyed<T>(list: T[], name: (item: T) => string): [string, T][] {
     return [`${base}#${count}`, item]
   })
 }
+
+/** What to say after saving the settings; `status` is null when nothing answered. */
+export function saved(status: number | null): string {
+  if (status === 200) return '✓ Enregistré'
+  return status === 400 ? '✕ Valeur refusée' : '✕ Pas enregistré'
+}

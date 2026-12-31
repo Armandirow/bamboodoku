@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.request
 
@@ -365,7 +366,58 @@ class StatusTests(unittest.TestCase):
         self.assertTrue(changed.is_set())
         self.assertEqual(feeder.read_settings(path), values)
 
+class SevenDaysTests(unittest.TestCase):
+    def test_the_week_of_a_clock_change_has_seven_different_days(self):
+        def restore(zone=os.environ.get("TZ")):
+            os.environ.pop("TZ") if zone is None else os.environ.update(TZ=zone)
+            time.tzset()
+
+        self.addCleanup(restore)
+        os.environ["TZ"] = "Europe/Paris"
+        time.tzset()
+        now = time.mktime((2026, 10, 26, 23, 30, 0, 0, 0, -1))
+        view = feeder.snapshot(feeder.new_state(), [], now, FREE)
+        self.assertEqual(
+            [day for day, _, _ in view["days"]],
+            [f"2026-10-{n}" for n in range(20, 27)],
+        )
+
 class SettingsTests(unittest.TestCase):
+    def test_saving_does_not_wait_for_a_silent_suwayomi(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        asked, answer = threading.Event(), threading.Event()
+
+        def queue():
+            asked.set()
+            answer.wait(10)
+            return {}, True
+
+        api = FakeApi({})
+        api.queue = queue
+        view = feeder.snapshot(feeder.new_state(), [], 1000, FREE)
+        server = api_module.serve(
+            {"view": view}, api, "me", "secret", folder.name + "/settings.json", threading.Event(), port=0
+        )
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/api/"
+        headers = {
+            "Authorization": "Basic " + base64.b64encode(b"me:secret").decode(),
+            "Content-Type": "application/json",
+        }
+        reading = threading.Thread(
+            target=lambda: urllib.request.urlopen(urllib.request.Request(url + "status", headers=headers)).read()
+        )
+        reading.start()
+        self.addCleanup(reading.join)
+        self.addCleanup(answer.set)
+        self.assertTrue(asked.wait(5))
+        body = json.dumps(feeder.with_defaults({})).encode()
+        request = urllib.request.Request(url + "settings", body, headers)
+        with urllib.request.urlopen(request, timeout=3) as reply:
+            self.assertEqual(reply.status, 200)
+
     def test_new_limits_apply_at_once_but_keep_a_failure_pause(self):
         api = FakeApi({1: [10, 11, 12]})
         state = feeder.new_state()
