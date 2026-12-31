@@ -126,14 +126,14 @@ actor DownloadTask: Identifiable {
                 run += 1
                 startCooldownIfFetching(first)
             }
+            for i in downloads.indices where downloads[i].mangaIdentifier == manga {
+                downloads[i].status = .cancelled
+            }
             Task {
-                var cancelled: IndexSet = []
-                for i in downloads.indices where downloads[i].mangaIdentifier == manga {
-                    downloads[i].status = .cancelled
-                    await delegate?.downloadCancelled(download: downloads[i])
-                    cancelled.insert(i)
+                // the queue can change while the delegate is told, so no position survives an await
+                while let index = downloads.firstIndex(where: { $0.mangaIdentifier == manga && $0.status == .cancelled }) {
+                    await delegate?.downloadCancelled(download: downloads.remove(at: index))
                 }
-                downloads.remove(atOffsets: cancelled)
                 cache.directory(for: manga)
                     .contentsIncludingHidden
                     .filter {

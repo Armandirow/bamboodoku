@@ -17,6 +17,66 @@ private actor SpyDelegate: DownloadTaskDelegate {
     func downloadCooldownChanged(sourceKey _: String, until: Date?) async { cooldowns.append(until) }
 }
 
+/// Cancels another manga's chapter while the task is still reporting a series cancellation.
+private actor MeddlingDelegate: DownloadTaskDelegate {
+    private let meanwhile: ChapterIdentifier
+    private var meddled = false
+    private(set) var cancelled: [String] = []
+
+    init(meanwhile: ChapterIdentifier) {
+        self.meanwhile = meanwhile
+    }
+
+    func taskCancelled(task _: DownloadTask) async {}
+    func taskPaused(task _: DownloadTask) async {}
+    func taskFinished(task _: DownloadTask) async {}
+    func downloadProgressChanged(download _: Download) async {}
+    func downloadFinished(download _: Download) async {}
+    func downloadFailed(download _: Download) async {}
+    func downloadCooldownChanged(sourceKey _: String, until _: Date?) async {}
+
+    func downloadCancelled(download: Download) async {
+        cancelled.append("\(download.chapterIdentifier.mangaKey)/\(download.chapterIdentifier.chapterKey)")
+    }
+
+    func meddle(with task: DownloadTask) async {
+        guard !meddled else { return }
+        meddled = true
+        await task.cancel(chapter: meanwhile)
+        try? await Task.sleep(nanoseconds: 100_000_000)
+    }
+}
+
+/// Forwards to the delegate above, which needs the task it is meddling with.
+private actor Meddler: DownloadTaskDelegate {
+    let log: MeddlingDelegate
+
+    init(log: MeddlingDelegate) {
+        self.log = log
+    }
+
+    func taskCancelled(task _: DownloadTask) async {}
+    func taskPaused(task _: DownloadTask) async {}
+    func taskFinished(task _: DownloadTask) async {}
+    func downloadProgressChanged(download _: Download) async {}
+    func downloadFinished(download _: Download) async {}
+    func downloadFailed(download _: Download) async {}
+    func downloadCooldownChanged(sourceKey _: String, until _: Date?) async {}
+
+    private weak var task: DownloadTask?
+
+    func watch(_ task: DownloadTask) {
+        self.task = task
+    }
+
+    func downloadCancelled(download: Download) async {
+        await log.downloadCancelled(download: download)
+        if download.chapterIdentifier.mangaKey == "manga", let task {
+            await log.meddle(with: task)
+        }
+    }
+}
+
 /// The source doesn't exist, so the task drops a download as soon as it's allowed to start it.
 @Suite(.serialized) struct DownloadTaskTests {
     private static let source = "cooldown-test"
@@ -98,6 +158,30 @@ private actor SpyDelegate: DownloadTaskDelegate {
         await task.cancel(chapter: identifier("1"))
         await wait(0.2)
         #expect(await spy.finished == 1)
+    }
+
+    @Test func cancellingASeriesSurvivesTheQueueShrinkingMeanwhile() async {
+        let downloads = [("other", "1"), ("manga", "1"), ("manga", "2"), ("kept", "1")].map { manga, chapter in
+            Download.from(
+                manga: AidokuRunner.Manga(sourceKey: Self.source, key: manga, title: manga),
+                chapter: .init(key: chapter)
+            )
+        }
+        let task = DownloadTask(id: Self.source, cache: await DownloadCache(), downloads: downloads)
+        let log = MeddlingDelegate(meanwhile: .init(sourceKey: Self.source, mangaKey: "other", chapterKey: "1"))
+        let delegate = Meddler(log: log)
+        await delegate.watch(task)
+        await task.setDelegate(delegate: delegate)
+
+        await task.cancel(manga: .init(sourceKey: Self.source, mangaKey: "manga"))
+        await wait(0.5)
+        #expect(await log.cancelled.sorted() == ["manga/1", "manga/2", "other/1"])
+
+        // the source doesn't exist, so resuming reports whatever is left
+        await task.resume()
+        await wait(0.2)
+        #expect(await log.cancelled.sorted() == ["kept/1", "manga/1", "manga/2", "other/1"])
+        withExtendedLifetime(delegate) {}
     }
 
     private func makeFetchingTask(_ source: String, chapters: [String]) async -> (DownloadTask, SpyDelegate, DownloadCache) {
