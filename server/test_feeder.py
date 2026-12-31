@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "fee
 
 import api as api_module
 import feeder
+import rules as rules_module
 
 FREE = 100 * 10**9
 
@@ -481,6 +482,89 @@ class AccountTests(unittest.TestCase):
     def test_extra_accounts(self):
         env = {"AUTH_USERNAME": "a", "AUTH_PASSWORD": "1", "FEEDER_ACCOUNTS": "b:2, c:3"}
         self.assertEqual(feeder.read_accounts(env), {"a": "1", "b": "2", "c": "3"})
+
+
+def rule(**changes):
+    return rules_module.DEFAULT | changes
+
+
+def ch(number, id=1):
+    return {"id": id, "chapterNumber": number}
+
+
+class RuleTests(unittest.TestCase):
+    def test_without_rules_everything_is_wanted(self):
+        self.assertTrue(rules_module.wanted(rules_module.DEFAULT, ch(3)))
+        self.assertTrue(rules_module.wanted(rules_module.DEFAULT, ch(-1)))
+
+    def test_a_range_includes_both_ends(self):
+        r = rule(**{"from": 50, "to": 120})
+        self.assertEqual(
+            [rules_module.in_range(r, n) for n in (49.5, 50, 120, 120.5)],
+            [False, True, True, False],
+        )
+
+    def test_an_open_range_goes_to_the_end(self):
+        self.assertTrue(rules_module.in_range(rule(**{"from": 50}), 9999))
+
+    def test_a_chapter_without_number_needs_all(self):
+        r = rule(**{"from": 1})
+        self.assertFalse(rules_module.in_range(r, -1))
+        self.assertFalse(rules_module.locked(r, -1))
+
+    def test_new_chapters_follow_their_switch(self):
+        r = rule(boundary=100)
+        self.assertTrue(rules_module.wanted(r, ch(101)))
+        self.assertFalse(rules_module.wanted(r | {"new": False}, ch(101)))
+        self.assertTrue(rules_module.wanted(r | {"enabled": False}, ch(101)))
+
+    def test_new_chapters_ignore_the_range(self):
+        r = rule(**{"from": 1, "to": 10, "boundary": 100})
+        self.assertTrue(rules_module.wanted(r, ch(101)))
+
+    def test_disabled_locks_nothing(self):
+        self.assertFalse(rules_module.locked(rule(enabled=False), 3))
+
+    def test_a_new_chapter_under_all_is_locked(self):
+        self.assertTrue(rules_module.locked(rule(boundary=100), 101))
+
+    def test_a_removed_chapter_is_not_wanted(self):
+        self.assertFalse(rules_module.wanted(rule(removed=[7]), ch(3, id=7)))
+
+    def test_a_saved_rule_without_boundary_takes_the_given_one(self):
+        saved = {"1": rule()}
+        self.assertEqual(rules_module.rule_for(saved, "1", 12)["boundary"], 12)
+        self.assertEqual(rules_module.rule_for({"1": rule(boundary=5)}, "1", 12)["boundary"], 5)
+        self.assertEqual(rules_module.rule_for({}, "1", 12), rule(boundary=12))
+
+    def test_bad_rules_are_refused(self):
+        good = {"enabled": True, "new": True, "from": 1.5, "to": None}
+        self.assertEqual(rules_module.check_rule(good), good)
+        for bad in (
+            good | {"from": 5, "to": 2},
+            good | {"from": "a"},
+            good | {"from": True},
+            good | {"from": -1},
+            good | {"to": float("nan")},
+            good | {"new": 1},
+            {"new": True, "from": None, "to": None},
+            [],
+        ):
+            with self.assertRaises(ValueError, msg=bad):
+                rules_module.check_rule(bad)
+
+    def test_a_damaged_file_is_not_read_as_empty(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = folder + "/series.json"
+            self.assertEqual(rules_module.read_rules(path), {})
+            for text in ("{", "[]", '{"1": {}}'):
+                with open(path, "w") as file:
+                    file.write(text)
+                with self.assertRaises(ValueError, msg=text):
+                    rules_module.read_rules(path)
+            saved = {"0000000001": rule(boundary=3, removed=[7])}
+            rules_module.write_rules(path, saved)
+            self.assertEqual(rules_module.read_rules(path), saved)
 
 
 if __name__ == "__main__":
