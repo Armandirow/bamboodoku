@@ -27,6 +27,8 @@ class FakeApi:
         self.enqueued = []
         self.running = True
         self.fetches = 0
+        self.deleted = []
+        self.auto_off = []
 
     def users(self):
         return ["me"]
@@ -39,7 +41,12 @@ class FakeApi:
             {
                 "id": manga,
                 "chapters": [
-                    {"id": c, "sourceOrder": i, "isDownloaded": c in self.done}
+                    {
+                        "id": c,
+                        "sourceOrder": i,
+                        "chapterNumber": i + 1,
+                        "isDownloaded": c in self.done,
+                    }
                     for i, c in enumerate(chapters)
                 ],
             }
@@ -52,6 +59,13 @@ class FakeApi:
     def unclaim(self, user, chapters):
         for chapter in chapters:
             del self.items[chapter]
+
+    def delete(self, user, chapters):
+        self.deleted.append((user, list(chapters)))
+        self.done.difference_update(chapters)
+
+    def stop_auto_download(self, user):
+        self.auto_off.append(user)
 
     def fetch_chapters(self, user, manga):
         self.fetches += 1
@@ -218,6 +232,10 @@ class TwoReaders(FakeApi):
                 self.has[user].add(chapter)
             else:
                 self.items[chapter] = {"state": "QUEUED", "tries": 0}
+
+    def delete(self, user, chapters):
+        self.deleted.append((user, list(chapters)))
+        self.has[user].difference_update(chapters)
 
 
 class SharingTests(unittest.TestCase):
@@ -565,6 +583,158 @@ class RuleTests(unittest.TestCase):
             saved = {"0000000001": rule(boundary=3, removed=[7])}
             rules_module.write_rules(path, saved)
             self.assertEqual(rules_module.read_rules(path), saved)
+
+
+ONE, TWO = "0000000001", "0000000002"
+
+
+class ControlTests(unittest.TestCase):
+    def setUp(self):
+        self.api = FakeApi({1: [10, 11]})
+        self.state = feeder.new_state()
+        self.rules = {}
+
+    def step(self, now, api=None):
+        return feeder.step(self.state, api or self.api, now, FREE, rules=self.rules)
+
+    def run_ticks(self, *times):
+        for now in times:
+            self.step(now)
+            self.api.finish()
+
+    def shared(self):
+        """Chapter 10, which the downloader and both readers have."""
+        api = TwoReaders({1: [10]})
+        for user in api.has:
+            api.has[user] = {10}
+        api.claims = []
+        claim = api.claim
+        api.claim = lambda user, ids: (api.claims.append(user), claim(user, ids))
+        self.state["files"] = [10]
+        self.state["done"] = ["me/10", "you/10"]
+        self.rules = {ONE: rule(removed=[10], enabled=False, new=False)}
+        return api
+
+    def test_a_disabled_series_downloads_nothing_new_to_it(self):
+        self.api.series = {1: [10, 11], 2: [20]}
+        self.rules = {ONE: rule(enabled=False, boundary=2)}
+        self.run_ticks(1000, 1200, 1400)
+        self.assertEqual(self.api.enqueued, [20])
+
+    def test_only_the_range_is_downloaded(self):
+        self.api.series = {1: [10, 11, 12, 13]}
+        self.rules = {ONE: rule(**{"from": 2, "to": 3, "boundary": 4})}
+        self.run_ticks(1000, 1200, 1400, 1600)
+        self.assertEqual(self.api.enqueued, [11, 12])
+
+    def test_a_new_chapter_does_not_wait_for_the_pace(self):
+        self.run_ticks(1000)
+        self.api.series[1].append(12)
+        self.step(1030)
+        self.assertEqual(self.api.enqueued, [10, 12])
+        self.assertEqual((len(self.state["sent"]), self.state["not_before"]), (1, 1180))
+
+    def test_a_new_chapter_waits_out_a_failure_pause(self):
+        self.step(1000)
+        self.api.items[10] = {"state": "ERROR", "tries": 3}
+        self.step(1030)
+        self.api.series[1].append(12)
+        self.step(1100)
+        self.assertEqual(self.api.enqueued, [10])
+        self.step(1630)
+        self.assertEqual(self.api.enqueued, [10, 12])
+
+    def test_a_new_chapter_ignores_the_daily_cap(self):
+        self.state["sent"] = [999] * feeder.DAILY_CAP
+        self.step(1000)
+        self.api.series[1].append(12)
+        self.step(1030)
+        self.assertEqual(self.api.enqueued, [12])
+
+    def test_new_off_leaves_new_chapters_alone(self):
+        self.api.series = {1: [10, 11, 12]}
+        self.rules = {ONE: rule(new=False, boundary=2)}
+        self.run_ticks(1000, 1200, 1400, 1600)
+        self.assertEqual(self.api.enqueued, [10, 11])
+
+    def test_a_removed_chapter_is_deleted_for_everyone_and_stays_away(self):
+        api = self.shared()
+        for now in (1000, 1200, 1400):
+            self.step(now, api)
+        self.assertEqual(api.deleted, [("me", [10]), ("you", [10]), ("downloader", [10])])
+        self.assertEqual((self.state["files"], self.state["done"]), ([], []))
+        self.assertEqual((api.enqueued, api.claims), ([], []))
+
+    def test_one_account_refusing_is_retried_without_blocking_the_others(self):
+        api = self.shared()
+        delete = api.delete
+
+        def refuse(user, ids):
+            if user == "you":
+                raise RuntimeError("forbidden")
+            delete(user, ids)
+
+        api.delete = refuse
+        self.step(1000, api)
+        self.assertEqual(api.has, {"me": set(), "you": {10}, "downloader": set()})
+        api.delete = delete
+        self.step(1030, api)
+        self.assertEqual(api.has["you"], set())
+        self.assertEqual((self.state["files"], api.claims), ([], []))
+
+    def test_removing_the_pending_chapter_is_not_a_failure(self):
+        self.step(1000)
+        self.rules = {ONE: rule(removed=[10], boundary=2)}
+        self.step(1030)
+        self.assertNotIn(10, self.api.items)
+        self.assertEqual((self.state["fails"], self.state["errors"]), (0, []))
+        self.assertNotIn("10", self.state["hold"])
+
+    def test_a_new_range_takes_the_pending_chapter_out_of_the_queue(self):
+        self.step(1000)
+        self.rules = {ONE: rule(**{"from": 2, "boundary": 2})}
+        self.step(1030)
+        self.assertEqual(self.api.items, {})
+        self.step(1200)
+        self.assertEqual(self.api.enqueued, [10, 11])
+        self.assertEqual(self.state["fails"], 0)
+
+    def test_a_removal_saved_before_a_restart_is_applied(self):
+        api = self.shared()
+        with tempfile.TemporaryDirectory() as folder:
+            rules_module.write_rules(folder + "/series.json", self.rules)
+            self.state = feeder.new_state()
+            self.rules = rules_module.read_rules(folder + "/series.json")
+        self.step(1000, api)
+        self.assertEqual(api.has["downloader"], set())
+
+    def test_a_range_that_takes_a_removed_chapter_back_downloads_it(self):
+        api = self.shared()
+        self.step(1000, api)
+        self.rules = {ONE: rule(boundary=1)}
+        self.step(1200, api)
+        self.assertEqual(api.enqueued, [10])
+
+    def test_existing_series_keep_today_behaviour(self):
+        self.api.series = {1: [10, 11], 2: [20, 21]}
+        self.run_ticks(1000, 1180, 1360, 1540)
+        self.assertEqual(self.api.enqueued, [10, 20, 11, 21])
+
+    def test_auto_download_is_turned_off_once_for_each_account_that_accepts(self):
+        self.api.readers = ["me", "you"]
+        stop = self.api.stop_auto_download
+
+        def refuse(user):
+            if user == "you":
+                raise RuntimeError("wrong password")
+            stop(user)
+
+        self.api.stop_auto_download = refuse
+        stopped = set()
+        feeder.stop_auto_downloads(self.api, stopped)
+        self.api.stop_auto_download = stop
+        feeder.stop_auto_downloads(self.api, stopped)
+        self.assertEqual(self.api.auto_off, ["me", "downloader", "you"])
 
 
 if __name__ == "__main__":
