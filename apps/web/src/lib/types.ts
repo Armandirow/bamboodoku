@@ -30,7 +30,22 @@ export type Series = {
   held_until: number | null
   cause: { chapter: string; reason: string } | null
   days_left: number | null
+  enabled: boolean
 }
+
+export type Rule = { enabled: boolean; from: number | null; to: number | null; new: boolean }
+
+export type Chapter = {
+  id: number
+  number: number
+  name: string
+  downloaded: boolean
+  wanted: boolean
+  locked: boolean
+  removed: boolean
+}
+
+export type Detail = { rule: Rule; chapters: Chapter[] }
 
 export type Day = { date: string; ok: number; failed: number }
 

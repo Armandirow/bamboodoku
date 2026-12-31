@@ -10,7 +10,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from feeder import DAY, SETTINGS, check_settings, read_settings
-from rules import check_rule, locked, read_rules, rule_for, write_rules
+from rules import check_rule, locked, read_rules, rule_for, wanted, write_rules
 
 
 def state_of(view, forced):
@@ -145,6 +145,7 @@ def detail(entry, rule):
                 "number": c["number"],
                 "name": str(c["name"]),
                 "downloaded": c["downloaded"] and c["id"] not in removed,
+                "wanted": wanted(rule, {"id": c["id"], "chapterNumber": c["number"]}),
                 "locked": locked(rule, c["number"]),
                 "removed": c["id"] in removed,
             }

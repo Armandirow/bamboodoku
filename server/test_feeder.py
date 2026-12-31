@@ -790,9 +790,11 @@ class SeriesRouteTests(unittest.TestCase):
         self.assertEqual(reply["rule"], {"enabled": True, "from": 2, "to": None, "new": True})
         self.assertEqual(
             reply["chapters"][0],
-            {"id": 10, "number": 1, "name": "10", "downloaded": True, "locked": False, "removed": False},
+            {"id": 10, "number": 1, "name": "10", "downloaded": True,
+             "wanted": False, "locked": False, "removed": False},
         )
         self.assertEqual([c["locked"] for c in reply["chapters"]], [False, True, True])
+        self.assertEqual([c["wanted"] for c in reply["chapters"]], [False, True, True])
         self.assertEqual(self.fetch("9")[0], 404)
 
     def test_saving_a_rule_keeps_it_and_moves_the_boundary(self):
