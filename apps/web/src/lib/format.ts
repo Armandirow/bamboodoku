@@ -1,4 +1,4 @@
-import type { State } from './types'
+import type { Failure, State } from './types'
 
 const DAY = 24 * 3600
 
@@ -68,8 +68,25 @@ export function keyed<T>(list: T[], name: (item: T) => string): [string, T][] {
   })
 }
 
-/** What to say after saving the settings; `status` is null when nothing answered. */
-export function saved(status: number | null): string {
-  if (status === 200) return '✓ Enregistré'
-  return status === 400 ? '✕ Valeur refusée' : '✕ Pas enregistré'
+/** What to say when a change did not go through; `status` is null when nothing answered. */
+export function refusal(status: number | null): string {
+  if (status === 200) return ''
+  if (status === 400) return 'Valeur refusée. Rien n\'a changé.'
+  if (status === 409) return 'Un de ces chapitres est maintenant dans la plage. Rien n\'a été supprimé.'
+  return 'Le serveur n\'a pas confirmé. Vérifie ce qui est affiché avant de réessayer.'
+}
+
+export type Failures = Omit<Failure, 'chapter'> & { count: number; chapters: string[] }
+
+/** One entry per series and reason; `errors` comes newest first. */
+export function failures(errors: Failure[]): Failures[] {
+  const found = new Map<string, Failures>()
+  for (const { chapter, ...error } of errors) {
+    const key = `${error.manga}/${error.title}/${error.reason}`
+    const entry = found.get(key) ?? { ...error, count: 0, chapters: [] }
+    entry.count++
+    if (!entry.chapters.includes(chapter)) entry.chapters.push(chapter)
+    found.set(key, entry)
+  }
+  return [...found.values()]
 }

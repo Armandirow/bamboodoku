@@ -13,28 +13,42 @@ from feeder import DAY, SETTINGS, check_settings, read_settings
 from rules import check_rule, locked, read_rules, rule_for, waiting, wanted, write_rules
 
 
-def state_of(view, forced):
-    """What the downloader is doing, and when that changes if it is known."""
-    limits = view["settings"]
-    held = [s["held_until"] for s in view["series"] if s["held"] and s["remaining"]]
+def state_of(view, source, forced):
+    """What one source is doing, and when that changes if it is known."""
+    limits, wait = source["limits"], source["not_before"]
+    held = [
+        s["held_until"]
+        for s in view["series"]
+        if s["source"] == source["id"] and s["held"] and s["remaining"]
+    ]
     at = None
     if view["free"] < limits["min_free_gb"] * 10**9:
         code = "disk_full"
     elif forced:
         code = "forced"
-    elif view["pending"]:
+    elif source["pending"]:
         code = "downloading"
-    elif view["fails"] and int(view["not_before"] - view["now"]) > 0:
-        code, at = "retry", view["not_before"]
-    elif view["sent"] >= limits["daily_cap"]:
-        code = "daily_cap"
-    elif not view["upcoming"] and held:
-        code, at = "held", max(min(held), view["not_before"])
-    elif not view["upcoming"]:
+    elif source["fails"] and int(wait - view["now"]) > 0:
+        code, at = "retry", wait
+    elif not source["more"] and not held:
         code = "done"
+    elif source["sent"] >= limits["daily_cap"]:
+        code = "daily_cap"
+    elif not source["more"]:
+        code, at = "held", max(min(held), wait)
     else:
-        code, at = "next", view["not_before"]
+        code, at = "next", wait
     return {"code": code, "at": at}
+
+
+def overall(states):
+    """The state worth telling first; of two waits, the shorter."""
+    order = ("disk_full", "forced", "downloading", "next", "retry", "held", "daily_cap", "done")
+    return min(
+        states,
+        key=lambda s: (order.index(s["code"]), s["at"] or 0),
+        default={"code": "done", "at": None},
+    )
 
 
 def items(queued):
@@ -60,23 +74,38 @@ def upcoming_by_series(upcoming):
     ]
 
 
+def shown(rule):
+    return {name: rule[name] for name in ("enabled", "from", "to", "new")}
+
+
+def per_day(source):
+    # one chapter per tick at most, so very short delays do not go faster than 5 s
+    return min(source["limits"]["daily_cap"], DAY / max(source["interval"], 5))
+
+
 def series_rows(view):
-    per_day = min(view["settings"]["daily_cap"], DAY / view["interval"])
-    remaining = [s["remaining"] for s in view["series"] if not s["held"]]
+    sources = {source["id"]: source for source in view["sources"]}
     rows = []
     for s in view["series"]:
+        source = sources[s["source"]]
         held_until = cause = days_left = None
         if s["held"]:
-            held_until = max(s["held_until"], view["not_before"])
+            held_until = max(s["held_until"], source["not_before"])
             last = next((e for e in view["errors"] if e["manga"] == s["id"]), None)
             if last:
                 cause = {"chapter": str(last["chapter"]), "reason": last["reason"]}
         elif s["remaining"]:
-            days_left = sum(min(other, s["remaining"]) for other in remaining) / per_day
+            ahead = sum(
+                min(other["remaining"], s["remaining"])
+                for other in view["series"]
+                if other["source"] == s["source"] and not other["held"]
+            )
+            days_left = ahead / per_day(source)
         rows.append(
             {name: s[name] for name in ("id", "title", "downloaded", "total", "remaining")}
             | {"held_until": held_until, "cause": cause, "days_left": days_left}
-            | {"enabled": s["rule"]["enabled"]}
+            | shown(s["rule"])
+            | {"source": s["source_name"]}
         )
     return rows
 
@@ -87,30 +116,47 @@ def status(view, queue, settings, now):
         return {"ready": False}
     if queue is None:
         return {"ready": True, "suwayomi": False}
-    current = items(i for k, i in queue.items() if k == view["pending"])
-    forced = items(i for k, i in queue.items() if k != view["pending"])
-    limits = view["settings"]
+    current = items(i for k, i in queue.items() if k in view["pending"])
+    forced = items(i for k, i in queue.items() if k not in view["pending"])
+    now_view = view | {"now": now}
+    busy = {  # sources with a download asked by hand
+        str(i["manga"].get("sourceId") or "")
+        for k, i in queue.items()
+        if k not in view["pending"] and i["state"] != "ERROR"
+    }
+    sources = [
+        {
+            "id": source["id"],
+            "name": source["name"],
+            "state": state_of(now_view, source, source["id"] in busy),
+            "sent": source["sent"],
+            "daily_cap": source["limits"]["daily_cap"],
+            "pace": int(per_day(source)),
+            "own": settings.get("sources", {}).get(source["id"]),
+        }
+        for source in view["sources"]
+    ]
     days = [{"date": day, "ok": ok, "failed": failed} for day, ok, failed in view["days"]]
     return {
         "ready": True,
         "suwayomi": True,
         "now": now,
         "updated": view["updated"],
-        "state": state_of(view | {"now": now}, [i for i in forced if not i["failed"]]),
+        "state": overall(
+            [source["state"] for source in sources]
+            + [{"code": "forced", "at": None}] * bool(busy)
+        ),
+        "sources": sources,
         "totals": {
             "today_ok": days[-1]["ok"],
             "today_failed": days[-1]["failed"],
             "week_failed": sum(day["failed"] for day in days),
             "total_ok": view["total_ok"],
             "total_failed": view["total_failed"],
-            "sent": view["sent"],
-            "daily_cap": limits["daily_cap"],
-            # one chapter per tick at most, so very short delays do not go faster than 5 s
-            "pace": int(min(limits["daily_cap"], DAY / max(view["interval"], 5))),
             "used": view["used"],
             "disk": view["size"],
             "free": view["free"],
-            "min_free_gb": limits["min_free_gb"],
+            "min_free_gb": view["settings"]["min_free_gb"],
         },
         "current": current,
         "forced": forced,
@@ -138,7 +184,7 @@ def detail(entry, rule):
     """What the page shows when a series is opened."""
     removed = set(rule["removed"])
     return {
-        "rule": {name: rule[name] for name in ("enabled", "from", "to", "new")},
+        "rule": shown(rule),
         "chapters": [
             {
                 "id": c["id"],
@@ -156,10 +202,21 @@ def detail(entry, rule):
 
 
 def new_rule(entry, old, values):
-    """The rule to keep after the page saved `values`."""
-    clean = check_rule(values)
+    """The rule to keep after the page saved `values`, which may name only some settings."""
+    now = shown(old)
+    if not isinstance(values, dict) or not now.keys() & values.keys():
+        raise ValueError("rule")
+    clean = check_rule(now | values)
+    # What exists now stops being "new" when the choice is about what exists. The
+    # switches alone must neither drop a new chapter on its way nor let it through.
     numbers = [c["number"] for c in entry["chapters_list"]]
-    clean["boundary"] = max(numbers, default=old["boundary"])
+    clean["boundary"] = old["boundary"]
+    if (
+        (clean["from"], clean["to"]) != (old["from"], old["to"])
+        or (clean["new"] and not old["new"])
+        or (clean["enabled"] and not old["enabled"] and not clean["new"])
+    ):
+        clean["boundary"] = max(numbers, default=old["boundary"])
     # a removed chapter that the new range takes back is wanted again
     back = {c["id"] for c in entry["chapters_list"] if locked(clean, c["number"])}
     clean["removed"] = [i for i in old["removed"] if i not in back]
@@ -214,16 +271,18 @@ def serve(board, api, user, password, settings_path, series_path, changed, port=
                 return self.fail(415)
             try:
                 length = int(self.headers.get("Content-Length", 0))
-                if not 0 < length <= (100_000 if series else 1000):
+                if not 0 < length <= 100_000:
                     raise ValueError("length")
                 values = json.loads(self.rfile.read(length))
-                if not series:
-                    values = check_settings(values)
             except ValueError:
                 return self.fail(400)
             if series:
                 return self.save_series(int(series[1]), bool(series[2]), values)
             with saving:
+                try:
+                    values = check_settings(values, read_settings(settings_path))
+                except ValueError:
+                    return self.fail(400)
                 with open(settings_path + ".tmp", "w") as file:
                     json.dump(values, file)
                 os.replace(settings_path + ".tmp", settings_path)
@@ -288,7 +347,18 @@ def serve(board, api, user, password, settings_path, series_path, changed, port=
                     queue, _ = api.queue()
             except (OSError, RuntimeError):
                 queue = None
-            body = status(board.get("view"), queue, read_settings(settings_path), time.time())
+            view = board.get("view")
+            if view:
+                try:  # a rule just saved shows at once, not after the next tick
+                    rules = read_rules(series_path)
+                    series = [
+                        s | {"rule": rule_for(rules, s["key"], s["boundary"])}
+                        for s in view["series"]
+                    ]
+                    view = view | {"series": series}
+                except ValueError:
+                    pass
+            body = status(view, queue, read_settings(settings_path), time.time())
             self.reply("application/json", json.dumps(body).encode(), "no-store")
 
         def send_cover(self, manga_id):

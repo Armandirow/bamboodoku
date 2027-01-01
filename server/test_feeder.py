@@ -17,6 +17,10 @@ import rules as rules_module
 FREE = 100 * 10**9
 
 
+def lane(state, source=""):
+    return feeder.lane_of(state, source)
+
+
 class FakeApi:
     downloader = "downloader"
 
@@ -29,6 +33,7 @@ class FakeApi:
         self.fetches = 0
         self.deleted = []
         self.auto_off = []
+        self.readers = ["me"]
 
     def users(self):
         return ["me"]
@@ -116,8 +121,8 @@ class StepTests(unittest.TestCase):
             self.api.items[self.api.enqueued[-1]] = {"state": "ERROR", "tries": 3}
             self.step(now + 30)
             self.assertEqual(self.api.items, {})
-            self.assertEqual(self.state["not_before"], now + 30 + pause)
-            now = self.state["not_before"]
+            self.assertEqual(lane(self.state)["not_before"], now + 30 + pause)
+            now = lane(self.state)["not_before"]
 
     def test_a_chapter_that_keeps_failing_is_left_for_a_week(self):
         self.api.series = {1: [10, 11]}
@@ -143,7 +148,7 @@ class StepTests(unittest.TestCase):
         self.step(1000)
         self.api.items.clear()
         self.step(1200)
-        self.assertEqual(self.state["fails"], 0)
+        self.assertEqual(lane(self.state)["fails"], 0)
         self.assertEqual(self.api.enqueued, [10, 20])
 
     def test_a_deleted_download_is_not_fetched_again(self):
@@ -159,7 +164,7 @@ class StepTests(unittest.TestCase):
         self.step(1000)
         self.api.running = False
         self.step(1000 + 2 * feeder.STUCK_AFTER)
-        self.assertEqual(self.state["fails"], 0)
+        self.assertEqual(lane(self.state)["fails"], 0)
         self.assertIn(10, self.api.items)
 
     def test_a_replaced_chapter_does_not_stall(self):
@@ -179,7 +184,7 @@ class StepTests(unittest.TestCase):
 
         self.api.enqueue = refuse
         self.step(1000)
-        self.assertEqual(self.state["not_before"], 1600)
+        self.assertEqual(lane(self.state)["not_before"], 1600)
 
     def test_an_empty_series_is_fetched_once_a_day(self):
         self.api.series = {1: []}
@@ -188,17 +193,17 @@ class StepTests(unittest.TestCase):
         self.assertEqual(self.api.fetches, 1)
 
     def test_speeds_up_after_a_clean_day_but_not_past_the_limit(self):
-        self.state.update(
+        lane(self.state).update(
             clean_since=1000,
             pending={"user": "downloader", "series": "1", "chapter": 10, "since": 0},
         )
         self.api.done.add(10)
         self.step(1000 + feeder.DAY)
-        self.assertEqual(self.state["interval"], 144)
+        self.assertEqual(lane(self.state)["interval"], 144)
 
     def test_respects_daily_cap_and_disk_space(self):
         self.step(1000, free=10**9)
-        self.state["sent"] = [999] * feeder.DAILY_CAP
+        lane(self.state)["sent"] = [999] * feeder.DAILY_CAP
         self.step(1001)
         self.assertEqual(self.api.enqueued, [])
 
@@ -208,7 +213,7 @@ class StateFileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = folder + "/state.json"
             open(path, "w").close()
-            self.assertEqual(feeder.load_state(path, 1000)["not_before"], 4600)
+            self.assertEqual(lane(feeder.load_state(path, 1000))["not_before"], 4600)
 
 
 class TwoReaders(FakeApi):
@@ -263,7 +268,7 @@ class ReviewTests(unittest.TestCase):
         api.has["me"] = {10}
         state = feeder.new_state()
         state["files"] = [10]
-        state["not_before"] = 10**9
+        lane(state)["not_before"] = 10**9
         claims = []
         original = api.claim
         api.claim = lambda user, ids: (claims.append(user), original(user, ids))
@@ -453,16 +458,16 @@ class SettingsTests(unittest.TestCase):
         feeder.step(state, api, 1100, FREE)
         self.assertEqual(api.enqueued, [10, 11])
 
-        state.update(fails=1, not_before=9000)
+        lane(state).update(fails=1, not_before=9000)
         feeder.apply_settings(state, feeder.with_defaults({"delay": 1}), 2000)
-        self.assertEqual(state["not_before"], 9000)
+        self.assertEqual(lane(state)["not_before"], 9000)
 
     def test_a_high_minimum_never_slows_the_chosen_delay(self):
         state = feeder.new_state()
         feeder.apply_settings(state, feeder.with_defaults({"delay": 20}), 1000)
-        state.update(clean_since=1000, pending={"chapter": 1})
-        feeder.succeed(state, 1000 + feeder.DAY)
-        self.assertEqual(state["interval"], 20)
+        lane(state).update(clean_since=1000, pending={"chapter": 1})
+        feeder.succeed(state, lane(state), 1000 + feeder.DAY)
+        self.assertEqual(lane(state)["interval"], 20)
 
 
 class HistoryTests(unittest.TestCase):
@@ -635,7 +640,7 @@ class ControlTests(unittest.TestCase):
         self.api.series[1].append(12)
         self.step(1030)
         self.assertEqual(self.api.enqueued, [10, 12])
-        self.assertEqual((len(self.state["sent"]), self.state["not_before"]), (1, 1180))
+        self.assertEqual((len(lane(self.state)["sent"]), lane(self.state)["not_before"]), (1, 1180))
 
     def test_a_new_chapter_waits_out_a_failure_pause(self):
         self.step(1000)
@@ -648,7 +653,7 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(self.api.enqueued, [10, 12])
 
     def test_a_new_chapter_ignores_the_daily_cap(self):
-        self.state["sent"] = [999] * feeder.DAILY_CAP
+        lane(self.state)["sent"] = [999] * feeder.DAILY_CAP
         self.step(1000)
         self.api.series[1].append(12)
         self.step(1030)
@@ -690,7 +695,7 @@ class ControlTests(unittest.TestCase):
         self.rules = {ONE: rule(removed=[10], boundary=2)}
         self.step(1030)
         self.assertNotIn(10, self.api.items)
-        self.assertEqual((self.state["fails"], self.state["errors"]), (0, []))
+        self.assertEqual((lane(self.state)["fails"], self.state["errors"]), (0, []))
         self.assertNotIn("10", self.state["hold"])
 
     def test_a_new_range_takes_the_pending_chapter_out_of_the_queue(self):
@@ -700,7 +705,7 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(self.api.items, {})
         self.step(1200)
         self.assertEqual(self.api.enqueued, [10, 11])
-        self.assertEqual(self.state["fails"], 0)
+        self.assertEqual(lane(self.state)["fails"], 0)
 
     def test_a_removal_saved_before_a_restart_is_applied(self):
         api = self.shared()
@@ -792,6 +797,7 @@ class SeriesRouteTests(unittest.TestCase):
         seen = []
         feeder.step(state, fake, 1000, FREE, publish=seen.extend)
         self.view = feeder.snapshot(state, seen, 1000, FREE)
+        fake.items.clear()  # these items lack the names the page shows
         self.changed = threading.Event()
         server = api_module.serve(
             {"view": self.view}, fake, "me", "secret",
@@ -846,6 +852,34 @@ class SeriesRouteTests(unittest.TestCase):
             {"enabled": True, "from": 2, "to": 3, "new": True, "boundary": 3, "removed": []},
         )
         self.assertTrue(self.changed.is_set())
+
+    def test_a_switch_keeps_what_counts_as_new(self):
+        self.view["series"][0]["boundary"] = 2  # chapter 3 came out and is still waiting
+        wanted = lambda: [c["wanted"] for c in self.fetch("1")[1]["chapters"]]
+        self.fetch("1", {"new": False})
+        self.assertEqual(wanted(), [True, True, False])
+        self.fetch("1", {"enabled": False, "new": True})  # from now on: 3 was already out
+        self.assertEqual(wanted(), [False, False, False])
+
+    def test_turning_the_series_off_keeps_a_new_chapter_coming(self):
+        self.view["series"][0]["boundary"] = 2
+        self.fetch("1", {"enabled": False})
+        self.assertEqual([c["wanted"] for c in self.fetch("1")[1]["chapters"]], [False, False, True])
+        self.fetch("1", {"new": False})
+        self.fetch("1", {"enabled": True})  # every chapter there is, but none to come
+        self.assertEqual([c["wanted"] for c in self.fetch("1")[1]["chapters"]], [True, True, True])
+
+    def test_a_change_leaves_the_other_settings_as_saved(self):
+        self.save(2, 3)
+        self.assertEqual(self.fetch("1", {"enabled": False})[0], 200)
+        self.assertEqual(self.fetch("1", {"new": False})[0], 200)
+        saved = self.saved()[ONE]
+        self.assertEqual(
+            [saved[name] for name in ("enabled", "from", "to", "new")], [False, 2, 3, False]
+        )
+        self.assertEqual(self.fetch("1", {"from": 9})[0], 400)
+        for empty in ({}, [], {"nothing": 1}):
+            self.assertEqual(self.fetch("1", empty)[0], 400)
 
     def test_deleting_a_locked_chapter_is_refused(self):
         self.save(2, None)
@@ -903,12 +937,230 @@ class SeriesRouteTests(unittest.TestCase):
             self.assertEqual(self.fetch(route, {}, self.auth)[0], 415)
         self.assertFalse(os.path.exists(self.path))
 
+    def test_the_status_gives_a_saved_rule_before_the_next_tick(self):
+        self.save(2, 3, enabled=False, new=False)
+        request = urllib.request.Request(self.url.replace("series/", "status"), headers=self.auth)
+        with urllib.request.urlopen(request) as reply:
+            row = json.loads(reply.read())["series"][0]
+        self.assertEqual(
+            {name: row[name] for name in ("enabled", "from", "to", "new")},
+            {"enabled": False, "from": 2, "to": 3, "new": False},
+        )
+
+    def test_the_status_survives_a_damaged_rule_file(self):
+        with open(self.path, "w") as file:
+            file.write("{")
+        request = urllib.request.Request(self.url.replace("series/", "status"), headers=self.auth)
+        with urllib.request.urlopen(request) as reply:
+            self.assertTrue(json.loads(reply.read())["series"][0]["enabled"])
+
     def test_the_status_says_a_series_is_disabled(self):
         reply = api_module.status(self.view, {}, feeder.with_defaults({}), 1000)
         self.assertTrue(reply["series"][0]["enabled"])
         self.view["series"][0]["rule"] = rule(enabled=False)
         reply = api_module.status(self.view, {}, feeder.with_defaults({}), 1000)
         self.assertFalse(reply["series"][0]["enabled"])
+
+
+class TwoSources(FakeApi):
+    """Series below 100 come from source "a", the others from "b"."""
+
+    def __init__(self, series):
+        super().__init__(series)
+        self.lost = set()
+
+    def source(self, manga):
+        return "a" if manga < 100 else "b"
+
+    def library(self, user):
+        names = {"a": "Alpha (EN)", "b": "Beta (EN)"}
+        return [
+            m | {"source": self.source(m["id"]), "source_name": names[self.source(m["id"])]}
+            for m in super().library(user)
+        ]
+
+    def enqueue(self, user, chapter):
+        super().enqueue(user, chapter)
+        manga = next(m for m, chapters in self.series.items() if chapter in chapters)
+        self.items[chapter] |= {
+            "progress": 0,
+            "chapter": {"id": chapter, "name": f"c{chapter}"},
+            "manga": {"id": manga, "title": f"m{manga}", "sourceId": self.source(manga)},
+        }
+
+
+class SourceTests(unittest.TestCase):
+    def setUp(self):
+        self.api = TwoSources({1: [10, 11, 12], 100: [20, 21, 22]})
+        self.state = feeder.new_state()
+
+    def step(self, now, **more):
+        return feeder.step(self.state, self.api, now, FREE, **more)
+
+    def use(self, **sources):
+        feeder.apply_settings(self.state, feeder.with_defaults({"sources": sources}), 0)
+
+    def test_each_source_downloads_at_the_same_time(self):
+        self.step(1000)
+        self.assertEqual(sorted(self.api.items), [10, 20])
+        self.step(1030)  # one chapter at a time for each
+        self.assertEqual(self.api.enqueued, [10, 20])
+
+    def test_each_source_keeps_its_own_pace(self):
+        self.use(b={"daily_cap": 300, "delay": 30, "min_delay": 30})
+        for now in (1000, 1030, 1060):
+            self.step(now)
+            self.api.finish()
+        self.assertEqual(self.api.enqueued, [10, 20, 21, 22])
+
+    def test_each_source_has_its_own_daily_cap(self):
+        self.use(a={"daily_cap": 1, "delay": 10, "min_delay": 10}, b={"daily_cap": 2, "delay": 10, "min_delay": 10})
+        for now in (1000, 1030, 1060, 1090):
+            self.step(now)
+            self.api.finish()
+        self.assertEqual(self.api.enqueued, [10, 20, 21])
+
+    def test_a_failure_pauses_only_its_source(self):
+        self.step(1000)
+        self.api.items[10] |= {"state": "ERROR", "tries": 3}
+        del self.api.items[20]
+        self.api.done.add(20)
+        self.step(1200)
+        self.assertEqual(self.api.enqueued, [10, 20, 21])
+        self.assertEqual((lane(self.state, "a")["fails"], lane(self.state, "b")["fails"]), (1, 0))
+
+    def test_a_forced_download_holds_only_its_source(self):
+        self.api.items[99] = {
+            "state": "DOWNLOADING", "tries": 0, "manga": {"id": 5, "title": "x", "sourceId": "a"},
+        }
+        self.step(1000)
+        self.assertEqual(self.api.enqueued, [20])
+
+    def test_a_full_disk_stops_every_source(self):
+        feeder.step(self.state, self.api, 1000, 10**9)
+        self.assertEqual(self.api.enqueued, [])
+
+    def test_a_refused_request_does_not_stop_the_other_source(self):
+        enqueue = self.api.enqueue
+
+        def refuse(user, chapter):
+            if chapter == 10:
+                raise RuntimeError("forbidden")
+            enqueue(user, chapter)
+
+        self.api.enqueue = refuse
+        self.step(1000)
+        self.assertEqual(self.api.enqueued, [20])
+
+    def test_the_state_of_the_previous_version_is_taken_over(self):
+        old = {
+            "interval": 90, "not_before": 1500, "fails": 0, "clean_since": 900, "sent": [990, 995],
+            "turn": "0000000100", "files": [], "settings": feeder.with_defaults({"daily_cap": 5}),
+            "pending": {"user": "downloader", "series": "0000000100", "chapter": 20, "since": 990, "seen": True},
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            with open(folder + "/state.json", "w") as file:
+                json.dump(old, file)
+            self.state = feeder.load_state(folder + "/state.json", 1000)
+        self.api.enqueue("downloader", 20)
+        self.step(1000)
+        self.assertEqual(self.api.enqueued, [20])  # both sources still wait for the old pace
+        self.assertEqual(lane(self.state, "b")["pending"]["chapter"], 20)
+        self.assertIsNone(lane(self.state, "a")["pending"])
+        self.assertEqual((lane(self.state, "a")["interval"], len(lane(self.state, "a")["sent"])), (90, 2))
+        self.api.finish()
+        self.step(1500)
+        self.assertEqual(self.state["files"], [20])
+        self.assertEqual(self.api.enqueued, [20, 10, 21])
+        self.assertEqual(lane(self.state, "new")["sent"], [])  # a later source starts clean
+
+    def old_state(self, **more):
+        return feeder.new_state() | feeder.take_over(
+            {"interval": 90, "not_before": 4600, "fails": 3, "clean_since": 0, "sent": [990], "turn": ""} | more
+        )
+
+    def test_a_source_seen_late_still_gets_the_previous_pause(self):
+        self.api.readers = ["me", "you"]  # "you" cannot log in on the first tick
+        self.state = self.old_state()
+        hidden = self.api.series.pop(100)
+        self.step(1000)
+        self.api.series[100] = hidden
+        self.step(1030)
+        self.assertEqual(self.api.enqueued, [])
+        self.assertEqual(lane(self.state, "b")["fails"], 3)
+        self.step(4600 + 2 * feeder.DAY)  # an account that never comes back does not matter for ever
+        self.assertEqual(self.state["start"], {})
+
+    def test_a_chapter_taken_over_finds_its_source_in_the_queue(self):
+        pending = {"user": "downloader", "series": "0000000100", "chapter": 20, "since": 990, "seen": True}
+        self.state = self.old_state(fails=0, not_before=0, pending=pending)
+        self.api.enqueue("downloader", 20)
+        self.api.items[20] |= {"state": "ERROR", "tries": 3}
+        del self.api.series[100]  # left the library
+        self.step(1000)
+        self.assertEqual(lane(self.state, "b")["fails"], 1)
+
+    def test_the_previous_pause_also_holds_chapter_lists(self):
+        self.api.series = {1: []}
+        self.state = self.old_state()
+        self.step(1000)
+        self.assertEqual(self.api.fetches, 0)
+
+    def test_a_source_that_times_out_does_not_starve_the_next(self):
+        enqueue = self.api.enqueue
+
+        def slow(user, chapter):
+            if chapter < 20:
+                raise OSError("timed out")
+            enqueue(user, chapter)
+
+        self.api.enqueue = slow
+        self.step(1000)
+        self.assertEqual(self.api.enqueued, [20])
+        self.assertEqual(lane(self.state, "a")["pending"]["chapter"], 10)  # it may have arrived
+
+    def test_changing_one_source_leaves_the_pace_of_the_other(self):
+        self.step(1000)
+        lane(self.state, "a")["interval"] = 144
+        self.use(b={"daily_cap": 300, "delay": 30, "min_delay": 30})
+        self.assertEqual((lane(self.state, "a")["interval"], lane(self.state, "b")["interval"]), (144, 30))
+
+    def test_settings_of_a_source_are_checked_and_merged(self):
+        own = {"daily_cap": 5, "delay": 60, "min_delay": 5}
+        base = feeder.with_defaults({})
+        self.assertEqual(feeder.check_settings(base | {"sources": {"12": own}}), base | {"sources": {"12": own}})
+        kept = base | {"sources": {"12": own, "34": own}}
+        self.assertEqual(feeder.check_settings(base, kept), kept)
+        self.assertEqual(feeder.check_settings(base | {"sources": {"12": None}}, kept), base | {"sources": {"34": own}})
+        for bad in ({"12": {"delay": 60}}, {"x": own}, {"12": own | {"delay": 0}}, []):
+            with self.assertRaises(ValueError, msg=bad):
+                feeder.check_settings(base | {"sources": bad})
+
+    def test_the_status_tells_each_source_apart(self):
+        self.use(b={"daily_cap": 7, "delay": 30, "min_delay": 30})
+        self.step(1000)
+        self.api.items[10] |= {"state": "ERROR", "tries": 3, "errorMessage": "403"}
+        seen = []
+        self.step(1030)
+        self.step(1040, publish=seen.extend)
+        view = feeder.snapshot(self.state, seen, 1040, FREE)
+        reply = api_module.status(view, self.api.queue()[0], self.state["settings"], 1040)
+        a, b = reply["sources"]
+        self.assertEqual((a["id"], a["name"], a["state"], a["own"]), ("a", "Alpha (EN)", {"code": "retry", "at": 1630}, None))
+        self.assertEqual((b["state"]["code"], b["sent"], b["daily_cap"], b["own"]["delay"]), ("downloading", 1, 7, 30))
+        self.assertEqual(reply["state"]["code"], "downloading")
+        self.assertEqual([i["chapter"] for i in reply["current"]], ["c20"])
+        self.assertEqual([s["source"] for s in reply["series"]], ["Alpha (EN)", "Beta (EN)"])
+        # Beta: 3 chapters left at 7 a day, whatever Alpha has left
+        self.assertAlmostEqual(reply["series"][1]["days_left"], 3 / 7)
+
+    def test_what_comes_next_mixes_the_sources(self):
+        self.api.series = {n: [n * 10 + 1, n * 10 + 2] for n in [*range(1, 13), 100]}
+        seen = []
+        self.step(1000, publish=seen.extend)
+        view = feeder.snapshot(self.state, seen, 1000, FREE)
+        self.assertIn(100, [manga for manga, _, _ in view["upcoming"][:2]])
+        self.assertEqual(len(view["upcoming"]), 10)
 
 
 if __name__ == "__main__":
